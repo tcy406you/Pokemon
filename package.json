@@ -1,5 +1,5 @@
 {
-  "name": "pokeca-tournament-neon", "version": "3.5.0", "private": true,
+  "name": "pokeca-tournament-neon", "version": "3.6.0", "private": true,
   "engines": {"node": ">=22"},
   "scripts": {"dev": "wrangler dev", "deploy": "wrangler deploy", "test": "node tests/engine.test.js && node tests/features.test.js && node --test tests/api.test.mjs", "check": "node --check site/app.js && node --check site/extras.js && node --check site/qr.js && node --check src/worker.mjs && node --check src/api.mjs"},
   "dependencies": {"@neondatabase/serverless": "^1.0.2"},
