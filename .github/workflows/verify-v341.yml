@@ -1,0 +1,38 @@
+name: Verify v3.4.1 in disposable PostgreSQL
+on:
+  push:
+    branches: [release-v341]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  postgres-regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: disposable-test-only
+          POSTGRES_DB: pokeca_ci
+        options: >-
+          --health-cmd "pg_isready -U postgres -d pokeca_ci"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install schema and run regression in a fresh local database
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          for file in db/setup.sql db/migrate_v32.sql db/migrate_v33.sql db/migrate_v34.sql db/migrate_v341.sql db/smoke_v341.sql; do
+            echo "Testing $file"
+            docker exec -i "$PG_CONTAINER" psql -X -U postgres -d pokeca_ci -v ON_ERROR_STOP=1 < "$file"
+          done
+          docker exec "$PG_CONTAINER" psql -X -U postgres -d pokeca_ci -v ON_ERROR_STOP=1 -c 'SELECT count(*) AS remaining_accounts FROM pokeca_private.accounts; SELECT count(*) AS remaining_events FROM pokeca_private.events;'
