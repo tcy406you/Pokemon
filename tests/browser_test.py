@@ -22,22 +22,30 @@ def backend(url,req):
   elif a=='event_delete':state=None;archived=False;out={'ok':True}
   elif a=='force_end':state['phase']='cancelled';state['timer']=None;archived=True;rev+=1;out={'ok':True}
   elif a=='audit':out={'audit':[{'id':1,'at':'2026-12-26T00:00:00Z','actor':'admin','action':'user_reset','target_id':1}]}
-  elif a=='analysis':out={'entries':[{'eventId':1,'deck':'秘密デッキ1'}],'matches':[{'eventId':1,'deck':'秘密デッキ1','result':'win','first':True}]}
+  elif a=='analysis':out={'entries':[{'eventId':1,'deck':'秘密デッキ1'}],'matches':[{'eventId':1,'deck':'秘密デッキ1','result':'win','first':True},{'eventId':1,'deck':'秘密デッキ2','result':'lose','first':False}]}
   elif a=='create':
-   archived=False;state={'phase':'ready','settings':{k:d[k] for k in ('title','count','rounds','minutes')},'players':[dict(p,id=i+1,seed=i,deck='',logged=False,dropped=False) for i,p in enumerate(d['players'])],'rounds':[],'timer':None};rev+=1;creds=[dict(p,password='testpass12345678') for p in d['players'] if not any(u['twitterId']==p['twitterId'] for u in users)];users.extend([dict(p,id=len(users)+i+1,count=1,lastAt='2026-12-26') for i,p in enumerate(creds)]);out={'id':1,'credentials':creds}
+   archived=False;state={'phase':'ready','settings':{k:d[k] for k in ('title','count','rounds','minutes','mode')},'players':[dict(p,id=i+1,seed=i,deck='',logged=False,dropped=False) for i,p in enumerate(d['players'])],'rounds':[],'timer':None};rev+=1;creds=[dict(p,password='testpass12345678') for p in d['players'] if not any(u['twitterId']==p['twitterId'] for u in users)];users.extend([dict(p,id=len(users)+i+1,count=1,lastAt='2026-12-26') for i,p in enumerate(creds)]);out={'id':1,'credentials':creds}
   elif a=='get':
    if me and not state['players'][me-1]['logged']:
     state['players'][me-1]['logged']=True;rev+=1
+   if d.get('knownRevision')==rev:return {'unchanged':True,'id':1,'revision':rev,'serverNow':int(time.time()*1000)}
    s=copy.deepcopy(state)
    if not admin:
     opponents={m['b'] if m['a']==me else m['a'] for r in s['rounds'] for m in r['matches'] if me in (m['a'],m['b'])}
     for p in s['players']:
-     if p['id']!=me and not(s['phase']=='finished' and p['id'] in opponents):p.pop('deck',None)
+     if p['id']!=me and (s['settings'].get('mode')=='casual' or not(s['phase']=='finished' and p['id'] in opponents)):p.pop('deck',None)
+    for r in s['rounds']:
+     for m in r['matches']:
+      if not (m['a']==me or (s['phase']=='finished' and m['b']==me)):m.pop('deckA',None)
+      if not (m['b']==me or (s['phase']=='finished' and m['a']==me)):m.pop('deckB',None)
    out={'state':s,'revision':rev,'id':1,'me':me,'archived':archived,'serverNow':int(time.time()*1000)}
   elif a=='deck':state['players'][(d.get('player') if admin else me)-1]['deck']=d['deck'];rev+=1
   elif a=='next':
    state['phase']='running';ms=[]
-   for p in d['matches']:ms.append(dict(p,table=len(ms)+1 if p['b'] else None,result=None if p['b'] else 'bye',sideA=None,sideB=None,repeat=False))
+   for p in d['matches']:
+    m=dict(p,table=len(ms)+1 if p['b'] else None,result=None if p['b'] else 'bye',sideA=None,sideB=None,repeat=False)
+    if state['settings'].get('mode')=='casual':m.update(deckA=state['players'][p['a']-1]['deck'],deckB=state['players'][p['b']-1]['deck'] if p['b'] else None)
+    ms.append(m)
    state['rounds'].append({'number':len(state['rounds'])+1,'matches':ms,'pairVersion':0,'pairLocked':False});state['timer']={'running':False,'remaining':state['settings']['minutes']*60000,'deadline':None};rev+=1
   elif a=='repair':
    r=state['rounds'][-1];r['matches']=[dict(x,table=i+1,result=None,sideA=None,sideB=None,repeat=False) for i,x in enumerate(d['matches'])];r['pairVersion']+=1;rev+=1
@@ -81,6 +89,15 @@ with sync_playwright() as pw:
  host.locator('[name=title]').fill('Cancelled test');host.get_by_role('button',name='参加者確定・パスワード発行').click();host.get_by_role('button',name='強制終了（中止）').wait_for();host.get_by_role('button',name='大会開始・第1回戦を抽選').click();host.get_by_text('現在 1/4回戦').wait_for();host.get_by_role('button',name='強制終了（中止）').click();host.get_by_role('heading',name='新しい大会を作成').wait_for();assert state['phase']=='cancelled' and state['timer'] is None and archived;host.locator('#eventPick').select_option('1');host.get_by_text('大会は中止されました').wait_for();assert host.get_by_text('大会別デッキ使用率・勝率').count()==0
  # Player retains own analysis, no admin menus.
  p.get_by_role('button',name='個人累積戦績',exact=True).click();p.get_by_text('デッキ別戦績・使用率').wait_for();assert p.get_by_role('button',name='ユーザー管理',exact=True).count()==0
+ # Multi-select search and per-deck metrics on a 320px screen.
+ p.set_viewport_size({'width':320,'height':800});p.get_by_role('button',name='デッキを検索・選択',exact=False).click();p.locator('#deckPicker[open]').wait_for();assert p.evaluate('document.querySelector("#deckPicker").getBoundingClientRect().width<=innerWidth');p.locator('#deckSearch').fill('秘密デッキ2');p.locator('#deckChoices input').check();p.locator('#deckApply').click();assert p.locator('.deck-card').count()==2;assert '先攻：100.00%' in p.locator('body').inner_text();assert '後攻：0.00%' in p.locator('body').inner_text()
+ # Start a separate casual event using two existing identities.
+ host.get_by_role('button',name='大会管理',exact=True).click();host.locator('#eventPick').select_option('');host.locator('[name=count]').fill('2');host.locator('[name=rounds]').fill('2');host.locator('[name=mode]').select_option('casual');host.locator('[name=title]').fill('交流会テスト');host.locator('[name=name0]').fill('A');host.locator('[name=id0]').fill('player2');host.locator('[name=name1]').fill('B');host.locator('[name=id1]').fill('player3');assert host.get_by_role('link',name='参加者として別タブでログイン').get_attribute('rel')=='noopener noreferrer';host.get_by_role('button',name='参加者確定・パスワード発行').click();host.get_by_text('交流会（ランダム）',exact=False).wait_for()
+ a=page('player','player2');b=page('player','player3')
+ for page_,deck in [(a,'OldDeck'),(b,'OtherDeck')]:page_.locator('[name=deck]').fill(deck);page_.get_by_role('button',name='デッキ名を保存').click();page_.get_by_text('準備完了：大会開始をお待ちください').wait_for()
+ host.get_by_role('button',name='最新情報を取得').click();host.get_by_role('button',name='大会開始・第1回戦を抽選').click();host.get_by_text('現在 1/2回戦').wait_for();a.get_by_role('button',name='最新情報を取得').click();a.get_by_text('現在 1/2回戦').wait_for();assert a.locator('#deckForm').count()==0;assert 'OtherDeck' not in a.locator('body').inner_text()
+ host.get_by_role('button',name='結果登録',exact=True).click();host.locator('[name=result]').select_option('a');host.locator('[name=sideA]').select_option('6');host.locator('[name=sideB]').select_option('3');host.get_by_role('button',name='確定登録').click();host.get_by_text('次回戦に向けてデッキ変更が可能です。').wait_for();a.get_by_role('button',name='最新情報を取得').click();a.locator('#deckForm').wait_for();a.locator('[name=deck]').fill('NewDeck');a.get_by_role('button',name='デッキ名を保存').click();a.get_by_text('次回戦のデッキを保存済み').wait_for();host.get_by_role('button',name='最新情報を取得').click();host.get_by_role('button',name='次回戦の対戦表を生成').click();host.get_by_text('現在 2/2回戦').wait_for();assert 'OldDeck' in str(state['rounds'][0]);assert 'NewDeck' not in str(state['rounds'][0]);assert 'NewDeck' in str(state['rounds'][1])
  assert not errors,errors
+ print('V3.4 mocked UI: multi-deck modal, separate participant login link, casual round deck change and snapshots: PASS')
  print('V3.3 mocked UI: modal picker, tab isolation, user deletion/history retention, tournament deletion, forced cancellation, event deck analysis, participant cumulative, 320px: PASS')
  print('Mobile Chromium: admin + 4 player contexts, create/passwords/decks/pairing/results/finish/privacy display/archive: PASS (mock API)');browser.close()
