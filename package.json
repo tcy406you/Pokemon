@@ -1,0 +1,7 @@
+{
+  "name": "pokeca-tournament-neon", "version": "3.1.0", "private": true,
+  "engines": {"node": ">=22"},
+  "scripts": {"dev": "wrangler dev", "deploy": "wrangler deploy", "test": "node tests/engine.test.js && node --test tests/api.test.mjs", "check": "node --check site/app.js && node --check src/worker.mjs && node --check src/api.mjs"},
+  "dependencies": {"@neondatabase/serverless": "^1.0.2"},
+  "devDependencies": {"wrangler": "^4.0.0"}
+}

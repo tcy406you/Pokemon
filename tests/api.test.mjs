@@ -1,0 +1,21 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { handleRequest } from '../src/api.mjs';
+const token='a'.repeat(64), url='https://tournament.example';
+const env={ASSETS:{fetch:async()=>new Response('asset')}};
+const login={p_role:'player',p_handle:'@player',p_password:'random16password'};
+const args={p_token:token,p_action:'report',p_data:{id:1,round:1,table:1,result:'a',sideA:6,sideB:0}};
+const req=(name,body,opts={})=>new Request(url+'/api/'+name,{method:'POST',headers:{'content-type':'application/json',origin:url},body:JSON.stringify(body),...opts});
+const fail=()=>{throw new Error('DB must not be called')};
+test('login and action forwarded with no extra fields; cache disabled',async()=>{
+ for(const [n,b] of [['pokeca_login',login],['pokeca_api',args]]){let calls=0;const r=await handleRequest(req(n,{...b,sql:'malicious'}),env,async(name,v)=>{calls++;assert.equal(name,n);assert.deepEqual(v,b);return {ok:true}});assert.equal(r.status,200);assert.equal(r.headers.get('cache-control'),'no-store');assert.deepEqual(await r.json(),{ok:true});assert.equal(calls,1);}
+});
+test('invalid requests rejected before SQL',async()=>{
+ const cases=[[req('admin',args),404],[new Request(url+'/api/pokeca_api'),405],[req('pokeca_api',args,{headers:{'content-type':'application/json',origin:'https://other.example'}}),403],[req('pokeca_api',args,{headers:{'content-type':'text/plain'}}),415],[req('pokeca_api',{...args,p_token:'bad'}),401],[req('pokeca_api',{...args,p_action:'sql'}),400],[req('pokeca_api',{...args,p_data:[]}),400],[req('pokeca_login',{...login,p_role:'owner'}),400],[req('pokeca_login',{...login,p_password:'a'.repeat(73)}),400],[req('pokeca_api',{...args,p_data:{x:'x'.repeat(33000)}}),413],[req('pokeca_api',args,{body:'{'}),400]];
+ for(const [r,status] of cases){let called=false;const out=await handleRequest(r,env,()=>{called=true;fail()});assert.equal(out.status,status);assert.equal(called,false);}
+});
+test('SQL auth errors and conflict messages; unexpected details hidden',async()=>{
+ for(const [code,message,status] of [['P0001','AUTH: セッション期限切れです',401],['P0001','権限がありません',403],['P0001','すでに結果登録済みです',409],['22P02','postgres://secret',400],['XX000','postgres://secret',503]]){const r=await handleRequest(req('pokeca_api',args),env,()=>{throw Object.assign(new Error(message),{code})});assert.equal(r.status,status);assert.ok(!(await r.text()).includes('postgres://secret'));}
+ const r=await handleRequest(req('pokeca_login',login),env,()=>({error:'試行回数上限'}));assert.equal(r.status,429);
+});
+test('assets are passed through and no CORS authorization',async()=>{const r=await handleRequest(new Request(url+'/'),env,fail);assert.equal(await r.text(),'asset');const x=await handleRequest(req('pokeca_api',args),env,()=>({ok:true}));assert.equal(x.headers.get('access-control-allow-origin'),null)});
