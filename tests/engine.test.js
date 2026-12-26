@@ -2,7 +2,7 @@
 const assert=require('node:assert/strict'),{stats,rank,buildRound}=require('../site/engine.js');
 let seed=12456;function rng(){seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed/4294967296;}
 let cases=0,rounds=0;
-for(let n=2;n<=20;n++)for(let k=0;k<10;k++){
+for(let n=2;n<=32;n++)for(let k=0;k<10;k++){
  const s={players:Array.from({length:n},(_,i)=>({id:i+1,seed:i,dropped:false})),rounds:[]};
  for(let r=0;r<Math.min(5,n-1+n%2);r++){
   const active=s.players.filter(p=>!p.dropped);if(active.length<2)break;
