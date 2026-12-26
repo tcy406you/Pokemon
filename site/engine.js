@@ -32,12 +32,12 @@ function pairKey(a,b){return a<b?a+':'+b:b+':'+a;}
 function cmp(a,b){for(let i=0;i<a.length;i++){const diff=a[i]-b[i];if(diff!==0)return diff;}return 0;}
 // Exact minimum lexicographic cost perfect matching using bitmask dynamic programming.
 // Repeated pairs, score gap, number of cross-score tables, OMW gap, OOMW gap, random tiebreak.
-function optimalPairs(players,meet,rng=Math.random){
+function optimalPairs(players,meet,rng=Math.random,casual=false){
  const p=randomShuffle(players,rng),n=p.length;if(!n)return [];if(n%2||n>MAX)throw Error('マッチング人数が範囲外です');
  const costs=Array.from({length:n},()=>Array(n));
  for(let i=0;i<n;i++)for(let j=i+1;j<n;j++){
   const a=p[i],b=p[j],gap=Math.abs(a.points-b.points);
-  costs[i][j]=[(meet.get(pairKey(a.id,b.id))||0)>0?1:0,gap,gap?1:0,Math.abs(Math.round((a.omw??0)*1e6)-Math.round((b.omw??0)*1e6)),Math.abs(Math.round((a.oomw??0)*1e6)-Math.round((b.oomw??0)*1e6)),Math.floor(rng()*1000000)];
+  const repeats=meet.get(pairKey(a.id,b.id))||0;costs[i][j]=casual?[repeats>0?1:0,repeats,0,0,0,Math.floor(rng()*1000000)]:[repeats>0?1:0,gap,gap?1:0,Math.abs(Math.round((a.omw??0)*1e6)-Math.round((b.omw??0)*1e6)),Math.abs(Math.round((a.oomw??0)*1e6)-Math.round((b.oomw??0)*1e6)),Math.floor(rng()*1000000)];
  }
  if(n>20)return largePairs(p,costs);
  const memo=new Map([[0,{cost:[0,0,0,0,0,0],j:-1}]]);
@@ -76,10 +76,10 @@ function largePairs(p,costs){const n=p.length,match=freshMatching(costs,n),pairs
  }return pairs.map(([i,j])=>[p[i].id,p[j].id]);
 }
 function buildRound(s,rng=Math.random){
- const map=stats(s),active=activePlayers(s).map(p=>map.get(p.id));if(active.length<2)throw Error('対戦可能な参加者が2人未満です。');const number=s.rounds.length+1,meet=previousMeetings(s);let bye=null,pairs=[];
+ const map=stats(s),active=activePlayers(s).map(p=>map.get(p.id));if(active.length<2)throw Error('対戦可能な参加者が2人未満です。');const number=s.rounds.length+1,meet=previousMeetings(s),casual=s.settings?.mode==='casual';let bye=null,pairs=[];
  if(number===1){const shuffled=randomShuffle(active,rng);if(shuffled.length%2)bye=shuffled.pop();for(let i=0;i<shuffled.length;i+=2)pairs.push([shuffled[i].id,shuffled[i+1].id]);}
- else{let pool=active;if(pool.length%2){const eligible=randomShuffle(pool,rng).sort((a,b)=>a.bye-b.bye||a.points-b.points||rounded(a.omw)-rounded(b.omw)||rounded(a.oomw)-rounded(b.oomw));bye=eligible[0];pool=pool.filter(p=>p.id!==bye.id);}
-  pairs=optimalPairs(pool,meet,rng);pairs.sort((a,b)=>Math.max(map.get(b[0]).points,map.get(b[1]).points)-Math.max(map.get(a[0]).points,map.get(a[1]).points));}
+ else{let pool=active;if(pool.length%2){const eligible=randomShuffle(pool,rng).sort((a,b)=>a.bye-b.bye||(casual?0:a.points-b.points||rounded(a.omw)-rounded(b.omw)||rounded(a.oomw)-rounded(b.oomw)));bye=eligible[0];pool=pool.filter(p=>p.id!==bye.id);}
+  pairs=optimalPairs(pool,meet,rng,casual);if(casual)pairs=randomShuffle(pairs,rng);else pairs.sort((a,b)=>Math.max(map.get(b[0]).points,map.get(b[1]).points)-Math.max(map.get(a[0]).points,map.get(a[1]).points));}
  const matches=pairs.map(([a,b],i)=>({table:i+1,a,b,result:null,sideA:null,sideB:null,repeat:(meet.get(pairKey(a,b))||0)>0}));if(bye)matches.push({table:null,a:bye.id,b:null,result:'bye',sideA:null,sideB:null,repeat:false});return {number,matches};
 }
 
