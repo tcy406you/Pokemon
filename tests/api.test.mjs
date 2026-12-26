@@ -20,3 +20,12 @@ test('SQL auth errors and conflict messages; unexpected details hidden',async()=
 });
 test('assets are passed through and no CORS authorization',async()=>{const r=await handleRequest(new Request(url+'/'),env,fail);assert.equal(await r.text(),'asset');const x=await handleRequest(req('pokeca_api',args),env,()=>({ok:true}));assert.equal(x.headers.get('access-control-allow-origin'),null)});
 test('V3.3 destructive actions forward only explicit authenticated RPC payload',async()=>{for(const a of ['user_delete','event_delete','force_end']){const b={p_token:token,p_action:a,p_data:{id:1,revision:2,confirm:'test'}};let called=false;const r=await handleRequest(req('pokeca_api',b),env,async(n,v)=>{called=true;assert.equal(n,'pokeca_api');assert.deepEqual(v,b);return {ok:true}});assert.equal(r.status,200);assert.ok(called);const invalid=await handleRequest(req('pokeca_api',{...b,p_token:''}),env,fail);assert.equal(invalid.status,401);}});
+
+test('one-time password setup forwards only expected fields and rejects invalid input',async()=>{
+ const b={p_handle:'@player',p_code:'a1'.repeat(16),p_new_password:'NewPassword123456'};
+ const result=await handleRequest(req('pokeca_set_password',{...b,p_role:'admin',p_token:token}),env,async(name,v)=>{assert.equal(name,'pokeca_set_password');assert.deepEqual(v,b);return {token,role:'player'}});
+ assert.equal(result.status,200);assert.equal(result.headers.get('cache-control'),'no-store');
+ for(const pw of ['abcdefghijkl','123456789012','Short123','NewPassword123!','Ａbcdefgh12345','x1'.repeat(37),b.p_code,null]){const r=await handleRequest(req('pokeca_set_password',{...b,p_new_password:pw}),env,fail);assert.equal(r.status,400);}
+ for(const code of ['','not-a-code','G'.repeat(32),'a'.repeat(33)]){const r=await handleRequest(req('pokeca_set_password',{...b,p_code:code}),env,fail);assert.equal(r.status,400);}
+ const rate=await handleRequest(req('pokeca_set_password',b),env,()=>({error:'試行回数上限'}));assert.equal(rate.status,429);
+});
