@@ -30,7 +30,7 @@ begin
   if p_new_password is null then
    return jsonb_build_object('setupRequired',true);
   end if;
-  if p_new_password !~ '^[A-Za-z0-9]{12,72}$' or p_new_password !~ '[A-Za-z]' or p_new_password !~ '[0-9]' or p_new_password=p_password then
+  if length(p_new_password) not between 12 and 72 or p_new_password ~ '[^A-Za-z0-9]' or p_new_password !~ '[A-Za-z]' or p_new_password !~ '[0-9]' or p_new_password=p_password then
    return jsonb_build_object('error','パスワードは半角英字・数字の両方を含む12～72文字で、設定コードとは別のものにしてください');
   end if;
   update pokeca_private.accounts set password_hash=extensions.crypt(p_new_password,extensions.gen_salt('bf',12)),password_setup_required=false,setup_expires_at=null where id=a.id;
