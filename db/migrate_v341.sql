@@ -104,13 +104,13 @@ begin
  end if;
  if p_action='deck_history' then
   if admin then raise exception '権限がありません'; end if;
-  select coalesce(jsonb_agg(deck order by last_id desc,deck),'[]'::jsonb) into history from (
+  select coalesce(jsonb_agg(hist.deck order by hist.last_id desc,hist.deck),'[]'::jsonb) into history from (
    select trim(d.dk) as deck,max(d.event_id) as last_id from (
     select ev.id as event_id,pl->>'deck' as dk from pokeca_private.events ev cross join lateral jsonb_array_elements(ev.state->'players') pl where ev.state->>'phase'='finished' and (pl->>'accountId')::bigint=a.id
     union all
     select ev.id,case when mm->>'a'=pl->>'id' then coalesce(mm->>'deckA',pl->>'deck') else coalesce(mm->>'deckB',pl->>'deck') end from pokeca_private.events ev cross join lateral jsonb_array_elements(ev.state->'players') pl cross join lateral jsonb_array_elements(ev.state->'rounds') rr cross join lateral jsonb_array_elements(rr->'matches') mm where ev.state->>'phase'='finished' and (pl->>'accountId')::bigint=a.id and (mm->>'a'=pl->>'id' or mm->>'b'=pl->>'id') and mm->>'result' in ('a','b','draw')
    ) d where length(trim(d.dk)) between 1 and 80 group by trim(d.dk)
-  ) d;
+  ) hist;
   return jsonb_build_object('decks',history);
  end if;
  if p_action='analysis' then
@@ -186,7 +186,7 @@ begin
   if x is null or x not between 1 and n or dk is null or length(dk) not between 1 and 80 then raise exception 'デッキ名を入力してください'; end if;
   if s->>'phase' not in ('ready','running') then raise exception '大会終了後は変更できません'; end if;
   -- Recovery for an old forced-start event: initial registration only, before any first-round play.
-  if s->>'phase'='running' and nr=1 and coalesce(players->(x-1)->>'deck','')='' and not coalesce((players->(x-1)->>'dropped')::boolean,false) and r->>'pairLocked'='false' and s#>>'{timer,running}'='false' and not exists(select 1 from jsonb_array_elements(ms) z where z->>'result' in ('a','b','draw')) then
+  if s->>'phase'='running' and nr=1 and coalesce(trim(players->(x-1)->>'deck'),'')='' and not coalesce((players->(x-1)->>'dropped')::boolean,false) and r->>'pairLocked'='false' and s#>>'{timer,running}'='false' and not exists(select 1 from jsonb_array_elements(ms) z where z->>'result' in ('a','b','draw')) then
    if (p_data->>'round')::int is distinct from nr then raise exception '最新情報を取得してから登録してください'; end if;
    if s#>>'{settings,mode}'='casual' then
     select coalesce(jsonb_agg(case when (z->>'a')::int=x then jsonb_set(z,'{deckA}',to_jsonb(dk)) when (z->>'b')::int=x then jsonb_set(z,'{deckB}',to_jsonb(dk)) else z end order by ord),'[]'::jsonb) into ms from jsonb_array_elements(ms) with ordinality m(z,ord);
@@ -215,7 +215,15 @@ begin
   if m is null or m->>'b' is null then raise exception '対戦がありません'; end if;
   if not admin and me not in ((m->>'a')::int,(m->>'b')::int) then raise exception '自分の対戦のみ登録できます'; end if;
   if coalesce((rs->(j-1)->>'pairVersion')::int,0)<>coalesce((p_data->>'pairVersion')::int,0) then raise exception '対戦表が変更されました。最新情報を取得してください'; end if;
-  if p_action='report' and j=1 and exists(select 1 from jsonb_array_elements(players) z where (z->>'id')::int in ((m->>'a')::int,(m->>'b')::int) and not (z->>'dropped')::boolean and coalesce(trim(z->>'deck'),'')='') then raise exception '対戦者の使用デッキを登録してください'; end if;
+  -- First-round recovery is available only before any table has reported a result.
+  -- Block result entry at every table while a current-round participant is still unregistered.
+  -- Apply to admin corrections as well; they must not bypass registration.
+  if j=1 and nr=1 and m->>'result' is null and exists(
+   select 1 from jsonb_array_elements(players) z
+   where not coalesce((z->>'dropped')::boolean,false)
+     and coalesce(trim(z->>'deck'),'')=''
+     and exists(select 1 from jsonb_array_elements(ms) mm where z->>'id' in (mm->>'a',mm->>'b'))
+  ) then raise exception '第1回戦の参加者全員の使用デッキを登録してください'; end if;
   if p_action='report' and m->>'result' is not null then raise exception 'すでに結果登録済みです。再読込してください'; end if;
   -- Optimistic check for administrative correction only; ordinary simultaneous reports are first-wins.
   if p_action='correct' and (p_data->>'revision')::int is distinct from e.revision then raise exception '最新の結果を読み込んでください'; end if;
