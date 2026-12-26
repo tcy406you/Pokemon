@@ -22,6 +22,7 @@ def backend(url,req):
   elif a=='event_delete':state=None;archived=False;out={'ok':True}
   elif a=='force_end':state['phase']='cancelled';state['timer']=None;archived=True;rev+=1;out={'ok':True}
   elif a=='audit':out={'audit':[{'id':1,'at':'2026-12-26T00:00:00Z','actor':'admin','action':'user_reset','target_id':1}]}
+  elif a=='deck_history':out={'decks':['秘密デッキ1','過去デッキ']} if token=='player1' else {'decks':[]}
   elif a=='analysis':out={'entries':[{'eventId':1,'deck':'秘密デッキ1'}],'matches':[{'eventId':1,'deck':'秘密デッキ1','result':'win','first':True},{'eventId':1,'deck':'秘密デッキ2','result':'lose','first':False}]}
   elif a=='create':
    archived=False;state={'phase':'ready','settings':{k:d[k] for k in ('title','count','rounds','minutes','mode')},'players':[dict(p,id=i+1,seed=i,deck='',logged=False,dropped=False) for i,p in enumerate(d['players'])],'rounds':[],'timer':None};rev+=1;creds=[dict(p,password='testpass12345678') for p in d['players'] if not any(u['twitterId']==p['twitterId'] for u in users)];users.extend([dict(p,id=len(users)+i+1,count=1,lastAt='2026-12-26') for i,p in enumerate(creds)]);out={'id':1,'credentials':creds}
@@ -66,7 +67,9 @@ with sync_playwright() as pw:
  host=page('admin','admin');host.locator('[name=count]').fill('4');host.locator('[name=rounds]').fill('1');host.locator('[name=minutes]').fill('1');host.locator('[name=title]').fill('テスト大会');host.locator('[name=name0]').wait_for()
  for i in range(4):host.locator(f'[name=name{i}]').fill('選手'+str(i+1));host.locator(f'[name=id{i}]').fill('player'+str(i+1))
  host.get_by_role('button',name='参加者確定・パスワード発行').click();host.get_by_text('発行パスワード一覧（主催者のみ）').wait_for();assert host.locator('code').count()==4
+ assert host.get_by_role('button',name='大会開始・第1回戦を抽選').is_disabled()
  pages=[page('player','player'+str(i+1)) for i in range(4)]
+ pages[0].get_by_role('button',name='過去のデッキから選択').click();pages[0].locator('#historyDialog[open]').wait_for();pages[0].locator('#historySearch').fill('秘密デッキ');pages[0].locator('#historyChoices').get_by_role('button',name='秘密デッキ1').click();assert pages[0].locator('[name=deck]').input_value()=='秘密デッキ1';assert pages[0].locator('#historyDialog[open]').count()==0
  for i,p in enumerate(pages):p.locator('[name=deck]').fill('秘密デッキ'+str(i+1));p.get_by_role('button',name='デッキ名を保存').click();p.get_by_text('準備完了：大会開始をお待ちください').wait_for()
  host.get_by_role('button',name='最新情報を取得').click();host.get_by_text('秘密デッキ4',exact=False).wait_for();host.get_by_role('button',name='大会開始・第1回戦を抽選').click();host.get_by_text('現在 1/1回戦').wait_for()
  host.get_by_role('button',name='再抽選',exact=True).click();host.get_by_text('更新しました。').wait_for();assert state['rounds'][0]['pairVersion']==1
@@ -86,7 +89,10 @@ with sync_playwright() as pw:
  host.locator('#bulkBox summary').click();host.locator('#bulkText').fill('N1,@n1\nN2,@n2');host.get_by_role('button',name='一括入力を反映').click();assert host.locator('[name=count]').input_value()=='2';assert host.locator('[name=name0]').input_value()=='N1'
  host.get_by_role('button',name='既存ユーザーから一括選択',exact=True).click();host.locator('#pickerDialog[open]').wait_for();host.locator('#pickSearch').fill('player2');host.locator('[data-pick]').check();host.get_by_role('button',name='選択したユーザーを入力欄に追加').click();assert host.locator('[name=count]').input_value()=='3';assert host.locator('#pickerDialog[open]').count()==0
  host.set_viewport_size({'width':320,'height':800});assert host.evaluate('document.documentElement.scrollWidth<=innerWidth');host.get_by_role('button',name='既存ユーザーから一括選択',exact=True).click();host.locator('#pickerDialog[open]').wait_for();assert host.evaluate('document.querySelector("#pickerDialog").getBoundingClientRect().width<=innerWidth');host.get_by_role('button',name='閉じる',exact=True).click()
- host.locator('[name=title]').fill('Cancelled test');host.get_by_role('button',name='参加者確定・パスワード発行').click();host.get_by_role('button',name='強制終了（中止）').wait_for();host.get_by_role('button',name='大会開始・第1回戦を抽選').click();host.get_by_text('現在 1/4回戦').wait_for();host.get_by_role('button',name='強制終了（中止）').click();host.get_by_role('heading',name='新しい大会を作成').wait_for();assert state['phase']=='cancelled' and state['timer'] is None and archived;host.locator('#eventPick').select_option('1');host.get_by_text('大会は中止されました').wait_for();assert host.get_by_text('大会別デッキ使用率・勝率').count()==0
+ host.locator('[name=title]').fill('Cancelled test');host.get_by_role('button',name='参加者確定・パスワード発行').click();host.get_by_role('button',name='強制終了（中止）').wait_for();assert host.get_by_role('button',name='大会開始・第1回戦を抽選').is_disabled();
+ for i,person in enumerate(state['players']):
+  test_page=page('player',person['twitterId']);test_page.locator('[name=deck]').fill('TestDeck'+str(i));test_page.get_by_role('button',name='デッキ名を保存').click();test_page.get_by_text('準備完了：大会開始をお待ちください').wait_for()
+ host.get_by_role('button',name='最新情報を取得').click();host.get_by_role('button',name='大会開始・第1回戦を抽選').click();host.get_by_text('現在 1/4回戦').wait_for();host.get_by_role('button',name='強制終了（中止）').click();host.get_by_role('heading',name='新しい大会を作成').wait_for();assert state['phase']=='cancelled' and state['timer'] is None and archived;host.locator('#eventPick').select_option('1');host.get_by_text('大会は中止されました').wait_for();assert host.get_by_text('大会別デッキ使用率・勝率').count()==0
  # Player retains own analysis, no admin menus.
  p.get_by_role('button',name='個人累積戦績',exact=True).click();p.get_by_text('デッキ別戦績・使用率').wait_for();assert p.get_by_role('button',name='ユーザー管理',exact=True).count()==0
  # Multi-select search and per-deck metrics on a 320px screen.
