@@ -22,6 +22,7 @@ def backend(url,req):
   elif a=='event_delete':state=None;archived=False;out={'ok':True}
   elif a=='force_end':state['phase']='cancelled';state['timer']=None;archived=True;rev+=1;out={'ok':True}
   elif a=='audit':out={'audit':[{'id':1,'at':'2026-12-26T00:00:00Z','actor':'admin','action':'user_reset','target_id':1}]}
+  elif a=='my_decks':out={'decks':[]}
   elif a=='deck_history':out={'decks':['秘密デッキ1','過去デッキ']} if token=='player1' else {'decks':[]}
   elif a=='analysis':out={'entries':[{'eventId':1,'deck':'秘密デッキ1'}],'matches':[{'eventId':1,'deck':'秘密デッキ1','result':'win','first':True},{'eventId':1,'deck':'秘密デッキ2','result':'lose','first':False}]}
   elif a=='create':
