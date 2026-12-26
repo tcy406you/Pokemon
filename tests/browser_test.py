@@ -3,7 +3,7 @@ import copy, json, time
 from pathlib import Path
 from playwright.sync_api import sync_playwright
 root=Path(__file__).resolve().parents[1]
-state=None; rev=0; archived=False; creds=[]; users=[]
+state=None; rev=0; archived=False; creds=[]; users=[]; library={}
 def backend(url,req):
  global state, rev, archived, creds, users
  out={}; status=200
@@ -22,7 +22,14 @@ def backend(url,req):
   elif a=='event_delete':state=None;archived=False;out={'ok':True}
   elif a=='force_end':state['phase']='cancelled';state['timer']=None;archived=True;rev+=1;out={'ok':True}
   elif a=='audit':out={'audit':[{'id':1,'at':'2026-12-26T00:00:00Z','actor':'admin','action':'user_reset','target_id':1}]}
-  elif a=='my_decks':out={'decks':[]}
+  elif a=='my_decks':out={'decks':copy.deepcopy(library.get(token,[]))}
+  elif a=='my_deck_save':
+   rows=library.setdefault(token,[]); item=next((x for x in rows if x['id']==d.get('deckId')),None)
+   if item:item.update(name=d['name'],code=d['code'])
+   else:rows.append({'id':len(rows)+1,'name':d['name'],'code':d['code'],'archived':False})
+   out={'ok':True}
+  elif a=='my_deck_archive':
+   next(x for x in library[token] if x['id']==d['deckId'])['archived']=d['archived'];out={'ok':True}
   elif a=='deck_history':out={'decks':['秘密デッキ1','過去デッキ']} if token=='player1' else {'decks':[]}
   elif a=='analysis':out={'entries':[{'eventId':1,'deck':'秘密デッキ1'}],'matches':[{'eventId':1,'deck':'秘密デッキ1','result':'win','first':True},{'eventId':1,'deck':'秘密デッキ2','result':'lose','first':False}]}
   elif a=='create':
@@ -60,7 +67,7 @@ def backend(url,req):
   else:raise RuntimeError(a)
  return out
 with sync_playwright() as pw:
- browser=pw.chromium.launch(executable_path='/usr/bin/chromium',args=['--no-sandbox'],headless=True)
+ browser=pw.chromium.launch(executable_path='/usr/bin/chromium' if Path('/usr/bin/chromium').exists() else None,args=['--no-sandbox'],headless=True)
  errors=[]
  def page(role,h):
   ctx=browser.new_context(viewport={'width':390,'height':844});p=ctx.new_page();p.on('pageerror',lambda e:errors.append(str(e)));p.on('dialog',lambda d:d.accept(d.message.split('：')[-1] if d.type=='prompt' and '大会名を入力' in d.message else '@'+d.message.split('@')[-1].split(' ')[0] if d.type=='prompt' and '削除する場合' in d.message else ''));p.expose_function('mockRPC',backend)
@@ -70,7 +77,7 @@ with sync_playwright() as pw:
  host.get_by_role('button',name='参加者確定・パスワード発行').click();host.get_by_text('発行パスワード一覧（主催者のみ）').wait_for();assert host.locator('code').count()==4
  assert host.get_by_role('button',name='大会開始・第1回戦を抽選').is_disabled()
  pages=[page('player','player'+str(i+1)) for i in range(4)]
- pages[0].get_by_role('button',name='過去のデッキから選択').click();pages[0].locator('#historyDialog[open]').wait_for();pages[0].locator('#historySearch').fill('秘密デッキ');pages[0].locator('#historyChoices').get_by_role('button',name='秘密デッキ1').click();assert pages[0].locator('[name=deck]').input_value()=='秘密デッキ1';assert pages[0].locator('#historyDialog[open]').count()==0
+ pages[0].get_by_role('button',name='マイデッキ',exact=True).click();pages[0].locator('#libraryForm').wait_for();pages[0].locator('#libraryForm [name=name]').fill('テスト構築');pages[0].locator('#libraryForm [name=code]').fill('AbCd12-EfGh34-IjKl56');pages[0].get_by_role('button',name='新しいデッキを保存').click();pages[0].locator('#libraryRows').get_by_text('テスト構築').wait_for();assert pages[0].locator('#libraryRows a').get_attribute('href')=='https://www.pokemon-card.com/deck/deck.html?deckID=AbCd12-EfGh34-IjKl56';pages[0].get_by_role('button',name='大会管理',exact=True).click();pages[0].get_by_role('button',name='過去のデッキから選択').click();pages[0].locator('#historyDialog[open]').wait_for();pages[0].locator('#historySearch').fill('テスト構築');pages[0].locator('#historyChoices button').click();assert pages[0].locator('[name=deckCode]').input_value()=='AbCd12-EfGh34-IjKl56';pages[0].get_by_role('button',name='過去のデッキから選択').click();pages[0].locator('#historyDialog[open]').wait_for();pages[0].locator('#historySearch').fill('秘密デッキ');pages[0].locator('#historyChoices').get_by_role('button',name='秘密デッキ1').click();assert pages[0].locator('[name=deck]').input_value()=='秘密デッキ1';assert pages[0].locator('#historyDialog[open]').count()==0
  for i,p in enumerate(pages):p.locator('[name=deck]').fill('秘密デッキ'+str(i+1));p.get_by_role('button',name='デッキ名を保存').click();p.get_by_text('準備完了：大会開始をお待ちください').wait_for()
  host.get_by_role('button',name='最新情報を取得').click();host.get_by_text('秘密デッキ4',exact=False).wait_for();host.get_by_role('button',name='大会開始・第1回戦を抽選').click();host.get_by_text('現在 1/1回戦').wait_for()
  host.get_by_role('button',name='再抽選',exact=True).click();host.get_by_text('更新しました。').wait_for();assert state['rounds'][0]['pairVersion']==1
