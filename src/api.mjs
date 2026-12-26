@@ -17,7 +17,7 @@ export async function handleRequest(request,env,execute){
   const url=new URL(request.url),path=url.pathname;
   if(!path.startsWith('/api/'))return env.ASSETS.fetch(request);
   const name=path.slice(5);
-  if(!['pokeca_login','pokeca_api'].includes(name))return error('APIがありません',404);
+  if(!['pokeca_login','pokeca_set_password','pokeca_api'].includes(name))return error('APIがありません',404);
   if(request.method!=='POST')return error('POSTのみ対応しています',405);
   const origin=request.headers.get('origin');
   if(origin&&origin!==url.origin)return error('異なるサイトからの操作はできません',403);
@@ -27,6 +27,9 @@ export async function handleRequest(request,env,execute){
   if(name==='pokeca_login'){
     if(!['admin','player'].includes(b.p_role)||typeof b.p_handle!=='string'||b.p_handle.length>40||typeof b.p_password!=='string'||new TextEncoder().encode(b.p_password).length>72)return error('IDまたはパスワードが違います',400);
     b={p_role:b.p_role,p_handle:b.p_handle,p_password:b.p_password};
+  }else if(name==='pokeca_set_password'){
+    if(typeof b.p_handle!=='string'||b.p_handle.length>40||typeof b.p_code!=='string'||!(/^[a-f0-9]{32}$/).test(b.p_code)||typeof b.p_new_password!=='string'||!(/^[A-Za-z0-9]{12,72}$/).test(b.p_new_password)||!/[A-Za-z]/.test(b.p_new_password)||!/[0-9]/.test(b.p_new_password)||b.p_code===b.p_new_password)return error('設定コード・パスワードの形式を確認してください',400);
+    b={p_handle:b.p_handle,p_code:b.p_code,p_new_password:b.p_new_password};
   }else{
     if(typeof b.p_token!=='string'||!(/^[0-9a-f]{64}$/).test(b.p_token))return error('AUTH: ログインしてください',401);
     if(!actions.has(b.p_action)||!plain(b.p_data))return error('操作が不正です',400);
