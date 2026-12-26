@@ -7,8 +7,7 @@ BEGIN
  SELECT count(*) INTO before_accounts FROM pokeca_private.accounts;
  SELECT count(*) INTO before_events FROM pokeca_private.events;
  BEGIN
-  -- Only on isolated test branch, temporarily hide copied open event inside rollback block.
-  UPDATE pokeca_private.events SET archived=true WHERE NOT archived;
+  IF EXISTS(SELECT 1 FROM pokeca_private.events WHERE NOT archived) THEN RAISE EXCEPTION 'Use an isolated test branch with no active event'; END IF;
   PERFORM pokeca_private.set_admin(h,'TestOnly_34Password');
   at:=public.pokeca_login('admin',h,'TestOnly_34Password')->>'token'; ASSERT at IS NOT NULL;
   people:=(SELECT jsonb_agg(jsonb_build_object('name','Test'||i,'twitterId',h||i) ORDER BY i) FROM generate_series(1,4) i);
