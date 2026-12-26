@@ -37,7 +37,7 @@ BEGIN
   SELECT id INTO player_id FROM pokeca_private.accounts WHERE role='player' AND handle=h||'1';
   g:=public.pokeca_api(at,'users','{}'); ASSERT position('Player1TestPassword2026' in g::text)=0 AND position('password_hash' in g::text)=0;
   ASSERT NOT has_function_privilege('pokeca_runtime','pokeca_private.authenticate(text,text,text,text)','EXECUTE');
-  ASSERT NOT has_function_privilege('public','public.pokeca_set_password(text,text,text)','EXECUTE');
+  ASSERT NOT EXISTS(SELECT 1 FROM pg_proc proc CROSS JOIN LATERAL aclexplode(coalesce(proc.proacl,acldefault('f',proc.proowner))) acl WHERE proc.oid='public.pokeca_set_password(text,text,text)'::regprocedure AND acl.grantee=0 AND acl.privilege_type='EXECUTE');
   old_token:=p1; g:=public.pokeca_api(at,'user_reset',jsonb_build_object('accountId',player_id)); reset_code:=g#>>'{credentials,0,password}';
   ASSERT reset_code ~ '^[a-f0-9]{32}$' AND reset_code<>initial_code;
   denied:=false; BEGIN PERFORM public.pokeca_api(old_token,'list','{}'); EXCEPTION WHEN SQLSTATE 'P0001' THEN denied:=true; END; ASSERT denied;
