@@ -105,11 +105,11 @@ begin
  if p_action='deck_history' then
   if admin then raise exception '権限がありません'; end if;
   select coalesce(jsonb_agg(deck order by last_id desc,deck),'[]'::jsonb) into history from (
-   select trim(dk) as deck,max(event_id) as last_id from (
+   select trim(d.dk) as deck,max(d.event_id) as last_id from (
     select ev.id as event_id,pl->>'deck' as dk from pokeca_private.events ev cross join lateral jsonb_array_elements(ev.state->'players') pl where ev.state->>'phase'='finished' and (pl->>'accountId')::bigint=a.id
     union all
     select ev.id,case when mm->>'a'=pl->>'id' then coalesce(mm->>'deckA',pl->>'deck') else coalesce(mm->>'deckB',pl->>'deck') end from pokeca_private.events ev cross join lateral jsonb_array_elements(ev.state->'players') pl cross join lateral jsonb_array_elements(ev.state->'rounds') rr cross join lateral jsonb_array_elements(rr->'matches') mm where ev.state->>'phase'='finished' and (pl->>'accountId')::bigint=a.id and (mm->>'a'=pl->>'id' or mm->>'b'=pl->>'id') and mm->>'result' in ('a','b','draw')
-   ) d where length(trim(dk)) between 1 and 80 group by trim(dk)
+   ) d where length(trim(d.dk)) between 1 and 80 group by trim(d.dk)
   ) d;
   return jsonb_build_object('decks',history);
  end if;
