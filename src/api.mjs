@@ -28,7 +28,7 @@ export async function handleRequest(request,env,execute){
     if(!['admin','player'].includes(b.p_role)||typeof b.p_handle!=='string'||b.p_handle.length>40||typeof b.p_password!=='string'||new TextEncoder().encode(b.p_password).length>72)return error('IDまたはパスワードが違います',400);
     b={p_role:b.p_role,p_handle:b.p_handle,p_password:b.p_password};
   }else if(name==='pokeca_set_password'){
-    if(typeof b.p_handle!=='string'||b.p_handle.length>40||typeof b.p_code!=='string'||!(/^[a-f0-9]{32}$/).test(b.p_code)||typeof b.p_new_password!=='string'||!(/^[A-Za-z0-9]{12,72}$/).test(b.p_new_password)||!/[A-Za-z]/.test(b.p_new_password)||!/[0-9]/.test(b.p_new_password)||b.p_code===b.p_new_password)return error('設定コード・パスワードの形式を確認してください',400);
+    if(typeof b.p_handle!=='string'||b.p_handle.length>40||typeof b.p_code!=='string'||b.p_code.length!==32||/[^a-f0-9]/.test(b.p_code)||typeof b.p_new_password!=='string'||b.p_new_password.length<12||b.p_new_password.length>72||/[^A-Za-z0-9]/.test(b.p_new_password)||!/[A-Za-z]/.test(b.p_new_password)||!/[0-9]/.test(b.p_new_password)||b.p_code===b.p_new_password)return error('設定コード・パスワードの形式を確認してください',400);
     b={p_handle:b.p_handle,p_code:b.p_code,p_new_password:b.p_new_password};
   }else{
     if(typeof b.p_token!=='string'||!(/^[0-9a-f]{64}$/).test(b.p_token))return error('AUTH: ログインしてください',401);
