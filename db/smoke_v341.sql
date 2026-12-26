@@ -31,6 +31,9 @@ BEGIN
   g:=public.pokeca_api(at,'get',jsonb_build_object('id',ev));
   denied:=false; BEGIN PERFORM public.pokeca_api(at,'timer',jsonb_build_object('id',ev,'revision',g->'revision','mode','start')); EXCEPTION WHEN SQLSTATE 'P0001' THEN denied:=true; END; ASSERT denied;
   denied:=false; BEGIN PERFORM public.pokeca_api(p1,'report',jsonb_build_object('id',ev,'round',1,'table',1,'pairVersion',0,'result','a','sideA',6,'sideB',2)); EXCEPTION WHEN SQLSTATE 'P0001' THEN denied:=true; END; ASSERT denied;
+  -- Other tables and admin corrections must not close the first-registration window.
+  denied:=false; BEGIN PERFORM public.pokeca_api(p3,'report',jsonb_build_object('id',ev,'round',1,'table',2,'pairVersion',0,'result','a','sideA',6,'sideB',2)); EXCEPTION WHEN SQLSTATE 'P0001' THEN denied:=true; END; ASSERT denied;
+  denied:=false; BEGIN PERFORM public.pokeca_api(at,'correct',jsonb_build_object('id',ev,'revision',g->'revision','round',1,'table',2,'pairVersion',0,'result','a','sideA',6,'sideB',2)); EXCEPTION WHEN SQLSTATE 'P0001' THEN denied:=true; END; ASSERT denied;
   PERFORM public.pokeca_api(p1,'deck',jsonb_build_object('id',ev,'round',1,'deck','OldDeck'));
   g:=public.pokeca_api(p1,'get',jsonb_build_object('id',ev)); rev:=(g->>'revision')::int;
   ASSERT g#>>'{state,rounds,0,matches,0,deckA}'='OldDeck'; ASSERT g#>'{state,rounds,0,matches,0,deckB}' IS NULL; ASSERT g#>'{state,rounds,0,matches,1,deckA}' IS NULL; ASSERT g#>'{state,rounds,0,matches,1,deckB}' IS NULL;
