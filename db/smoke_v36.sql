@@ -1,0 +1,127 @@
+-- Test branch only. Synthetic test data is rolled back by the enclosing subtransaction.
+DO $$
+DECLARE
+ h text:='v34_'||substr(md5(clock_timestamp()::text),1,8); at text; p1 text; p2 text; p3 text; p4 text; ev bigint; rev int; g jsonb; c jsonb; people jsonb; denied boolean; before_accounts bigint; before_events bigint; x int; player_id bigint; initial_code text; reset_code text; old_token text; legacy_id bigint; matches jsonb:='[{"a":1,"b":2},{"a":3,"b":4}]';
+BEGIN
+ PERFORM set_config('plpgsql.check_asserts','on',true);
+ SELECT count(*) INTO before_accounts FROM pokeca_private.accounts;
+ SELECT count(*) INTO before_events FROM pokeca_private.events;
+ BEGIN
+  IF EXISTS(SELECT 1 FROM pokeca_private.events WHERE NOT archived) THEN RAISE EXCEPTION 'Use an isolated test branch with no active event'; END IF;
+  PERFORM pokeca_private.set_admin(h,'TestOnly_34Password');
+  at:=public.pokeca_login('admin',h,'TestOnly_34Password')->>'token'; ASSERT at IS NOT NULL;
+  people:=(SELECT jsonb_agg(jsonb_build_object('name','Test'||i,'twitterId',h||i) ORDER BY i) FROM generate_series(1,4) i);
+  c:=public.pokeca_api(at,'create',jsonb_build_object('title','Casual test','mode','casual','count',4,'rounds',2,'minutes',1,'players',people)); ev:=(c->>'id')::bigint;
+  initial_code:=c#>>'{credentials,0,password}';
+  ASSERT initial_code ~ '^[a-f0-9]{32}$';
+  g:=public.pokeca_login('player',h||'1',initial_code); ASSERT (g->>'setupRequired')::boolean AND NOT (g?'token');
+  g:=public.pokeca_set_password(h||'1','incorrect','Player1TestPassword2026'); ASSERT g?'error' AND NOT (g?'token');
+  FOREACH reset_code IN ARRAY ARRAY['123456789012','abcdefghijkl','Short1','InvalidPass123!','全角Password123',initial_code] LOOP
+   g:=public.pokeca_set_password(h||'1',initial_code,reset_code); ASSERT g?'error' AND NOT (g?'token');
+  END LOOP;
+  p1:=public.pokeca_set_password(h||'1',initial_code,'Player1TestPassword2026')->>'token';
+  ASSERT p1 IS NOT NULL;
+  g:=public.pokeca_login('player',h||'1',initial_code); ASSERT g?'error' AND NOT (g?'token');
+  g:=public.pokeca_set_password(h||'1',initial_code,'AnotherPassword2026'); ASSERT g?'error';
+  g:=public.pokeca_set_password(h||'1','Player1TestPassword2026','AnotherPassword2026'); ASSERT g?'error';
+  ASSERT public.pokeca_login('player',h||'1','Player1TestPassword2026')?'token';
+  p2:=public.pokeca_set_password(h||'2',c#>>'{credentials,1,password}','Player2TestPassword2026')->>'token';
+  p3:=public.pokeca_set_password(h||'3',c#>>'{credentials,2,password}','Player3TestPassword2026')->>'token';
+  p4:=public.pokeca_set_password(h||'4',c#>>'{credentials,3,password}','Player4TestPassword2026')->>'token';
+  ASSERT p1 IS NOT NULL AND p2 IS NOT NULL AND p3 IS NOT NULL AND p4 IS NOT NULL;
+  -- Existing passwords are compatible; only pending setup accounts can use the setup endpoint.
+  INSERT INTO pokeca_private.accounts(role,handle,password_hash,display_name) VALUES('player',h||'5',extensions.crypt('LegacyPassword123',extensions.gen_salt('bf',10)),'Legacy') RETURNING id INTO legacy_id;
+  ASSERT public.pokeca_login('player',h||'5','LegacyPassword123')?'token';
+  ASSERT public.pokeca_set_password(h||'5','LegacyPassword123','AnotherPassword2026')?'error';
+  ASSERT public.pokeca_set_password(h,'TestOnly_34Password','AnotherPassword2026')?'error';
+  SELECT id INTO player_id FROM pokeca_private.accounts WHERE role='player' AND handle=h||'1';
+  g:=public.pokeca_api(at,'users','{}'); ASSERT position('Player1TestPassword2026' in g::text)=0 AND position('password_hash' in g::text)=0;
+  ASSERT NOT has_function_privilege('pokeca_runtime','pokeca_private.authenticate(text,text,text,text)','EXECUTE');
+  ASSERT NOT EXISTS(SELECT 1 FROM pg_proc proc CROSS JOIN LATERAL aclexplode(coalesce(proc.proacl,acldefault('f',proc.proowner))) acl WHERE proc.oid='public.pokeca_set_password(text,text,text)'::regprocedure AND acl.grantee=0 AND acl.privilege_type='EXECUTE');
+  old_token:=p1; g:=public.pokeca_api(at,'user_reset',jsonb_build_object('accountId',player_id)); reset_code:=g#>>'{credentials,0,password}';
+  ASSERT reset_code ~ '^[a-f0-9]{32}$' AND reset_code<>initial_code;
+  denied:=false; BEGIN PERFORM public.pokeca_api(old_token,'list','{}'); EXCEPTION WHEN SQLSTATE 'P0001' THEN denied:=true; END; ASSERT denied;
+  ASSERT public.pokeca_login('player',h||'1','Player1TestPassword2026')?'error';
+  ASSERT (public.pokeca_login('player',h||'1',reset_code)->>'setupRequired')::boolean;
+  p1:=public.pokeca_set_password(h||'1',reset_code,'ResetPassword2026')->>'token'; ASSERT p1 IS NOT NULL;
+  old_token:=p2; g:=public.pokeca_api(at,'get',jsonb_build_object('id',ev));
+  g:=public.pokeca_api(at,'reissue',jsonb_build_object('id',ev,'revision',g->'revision','player',2)); reset_code:=g#>>'{credentials,0,password}';
+  denied:=false; BEGIN PERFORM public.pokeca_api(old_token,'list','{}'); EXCEPTION WHEN SQLSTATE 'P0001' THEN denied:=true; END; ASSERT denied;
+  -- Expired codes cannot grant a normal session or register a password.
+  UPDATE pokeca_private.accounts SET setup_expires_at=now()-interval '1 day' WHERE role='player' AND handle=h||'2';
+  ASSERT public.pokeca_login('player',h||'2',reset_code)?'error';
+  ASSERT public.pokeca_set_password(h||'2',reset_code,'OtherResetPassword2026')?'error';
+  g:=public.pokeca_api(at,'get',jsonb_build_object('id',ev));g:=public.pokeca_api(at,'reissue',jsonb_build_object('id',ev,'revision',g->'revision','player',2));reset_code:=g#>>'{credentials,0,password}';
+  p2:=public.pokeca_set_password(h||'2',reset_code,'OtherResetPassword2026')->>'token'; ASSERT p2 IS NOT NULL;
+  ASSERT NOT EXISTS(SELECT 1 FROM pokeca_private.accounts ac WHERE ac.id=player_id AND (ac.password_setup_required OR ac.setup_expires_at IS NOT NULL OR ac.password_hash='ResetPassword2026'));
+  g:=public.pokeca_api(p1,'my_decks','{}'); ASSERT g->'decks'='[]'::jsonb;
+  PERFORM public.pokeca_api(p1,'my_deck_save',jsonb_build_object('name','PrivateLibrary','code','AbC123-DeF456-GhI789'));
+  g:=public.pokeca_api(p1,'my_decks','{}'); ASSERT jsonb_array_length(g->'decks')=1; x:=(g#>>'{decks,0,id}')::int;
+  g:=public.pokeca_api(p2,'my_decks','{}'); ASSERT g->'decks'='[]'::jsonb;
+  denied:=false; BEGIN PERFORM public.pokeca_api(p2,'my_deck_save',jsonb_build_object('deckId',x,'name','Other','code','')); EXCEPTION WHEN SQLSTATE 'P0001' THEN denied:=true; END; ASSERT denied;
+  denied:=false; BEGIN PERFORM public.pokeca_api(p2,'my_deck_archive',jsonb_build_object('deckId',x,'archived',true)); EXCEPTION WHEN SQLSTATE 'P0001' THEN denied:=true; END; ASSERT denied;
+  denied:=false; BEGIN PERFORM public.pokeca_api(at,'my_decks','{}'); EXCEPTION WHEN SQLSTATE 'P0001' THEN denied:=true; END; ASSERT denied;
+  denied:=false; BEGIN PERFORM public.pokeca_api(p1,'my_deck_save',jsonb_build_object('name','Bad','code','invalid')); EXCEPTION WHEN SQLSTATE 'P0001' THEN denied:=true; END; ASSERT denied;
+  PERFORM public.pokeca_api(p1,'my_deck_save',jsonb_build_object('deckId',x,'name','PrivateLibraryEdited','code','AbC123-DeF456-GhI789'));
+  PERFORM public.pokeca_api(p1,'my_deck_archive',jsonb_build_object('deckId',x,'archived',true));
+  g:=public.pokeca_api(p1,'my_decks','{}'); ASSERT g#>>'{decks,0,name}'='PrivateLibraryEdited' AND (g#>>'{decks,0,archived}')::boolean;
+  g:=public.pokeca_api(p1,'deck_history','{}'); ASSERT g->'decks'='[]'::jsonb;
+  g:=public.pokeca_api(at,'get',jsonb_build_object('id',ev));
+  denied:=false; BEGIN PERFORM public.pokeca_api(at,'next',jsonb_build_object('id',ev,'revision',g->'revision','force',true,'matches',matches)); EXCEPTION WHEN SQLSTATE 'P0001' THEN denied:=true; END; ASSERT denied;
+  PERFORM public.pokeca_api(p1,'deck',jsonb_build_object('id',ev,'deck','OldDeck','deckCode','AbCd12-EfGh34-IjKl56'));
+  PERFORM public.pokeca_api(p2,'deck',jsonb_build_object('id',ev,'deck','OpponentOld','deckCode','Other1-Other2-Other3'));
+  PERFORM public.pokeca_api(p3,'deck',jsonb_build_object('id',ev,'deck','Unrelated3'));
+  PERFORM public.pokeca_api(p4,'deck',jsonb_build_object('id',ev,'deck','Unrelated4'));
+  g:=public.pokeca_api(at,'get',jsonb_build_object('id',ev)); ASSERT g#>>'{state,settings,mode}'='casual';
+  PERFORM public.pokeca_api(at,'next',jsonb_build_object('id',ev,'revision',g->'revision','force',true,'matches',matches));
+  -- Simulate the legacy v3.4 forced start with a blank deck on this synthetic event.
+  UPDATE pokeca_private.events SET state=jsonb_set(jsonb_set(state,'{players,0,deck}','""'::jsonb),'{rounds,0,matches,0,deckA}','""'::jsonb),revision=revision+1 WHERE id=ev;
+  g:=public.pokeca_api(at,'get',jsonb_build_object('id',ev));
+  denied:=false; BEGIN PERFORM public.pokeca_api(at,'timer',jsonb_build_object('id',ev,'revision',g->'revision','mode','start')); EXCEPTION WHEN SQLSTATE 'P0001' THEN denied:=true; END; ASSERT denied;
+  denied:=false; BEGIN PERFORM public.pokeca_api(p1,'report',jsonb_build_object('id',ev,'round',1,'table',1,'pairVersion',0,'result','a','sideA',6,'sideB',2)); EXCEPTION WHEN SQLSTATE 'P0001' THEN denied:=true; END; ASSERT denied;
+  -- Other tables and admin corrections must not close the first-registration window.
+  denied:=false; BEGIN PERFORM public.pokeca_api(p3,'report',jsonb_build_object('id',ev,'round',1,'table',2,'pairVersion',0,'result','a','sideA',6,'sideB',2)); EXCEPTION WHEN SQLSTATE 'P0001' THEN denied:=true; END; ASSERT denied;
+  denied:=false; BEGIN PERFORM public.pokeca_api(at,'correct',jsonb_build_object('id',ev,'revision',g->'revision','round',1,'table',2,'pairVersion',0,'result','a','sideA',6,'sideB',2)); EXCEPTION WHEN SQLSTATE 'P0001' THEN denied:=true; END; ASSERT denied;
+  PERFORM public.pokeca_api(p1,'deck',jsonb_build_object('id',ev,'round',1,'deck','OldDeck','deckCode','AbCd12-EfGh34-IjKl56'));
+  g:=public.pokeca_api(p1,'get',jsonb_build_object('id',ev)); rev:=(g->>'revision')::int;
+  ASSERT g#>>'{state,rounds,0,matches,0,codeA}'='AbCd12-EfGh34-IjKl56'; ASSERT g#>'{state,rounds,0,matches,0,codeB}' IS NULL; ASSERT position('Other1-Other2-Other3' in g::text)=0;
+  ASSERT g#>>'{state,rounds,0,matches,0,deckA}'='OldDeck'; ASSERT g#>'{state,rounds,0,matches,0,deckB}' IS NULL; ASSERT g#>'{state,rounds,0,matches,1,deckA}' IS NULL; ASSERT g#>'{state,rounds,0,matches,1,deckB}' IS NULL;
+  g:=public.pokeca_api(p1,'get',jsonb_build_object('id',ev,'knownRevision',rev)); ASSERT (g->>'unchanged')::boolean AND NOT g?'state';
+  denied:=false; BEGIN PERFORM public.pokeca_api(p1,'deck',jsonb_build_object('id',ev,'round',1,'deck','Forbidden')); EXCEPTION WHEN SQLSTATE 'P0001' THEN denied:=true; END; ASSERT denied;
+  PERFORM public.pokeca_api(p1,'report',jsonb_build_object('id',ev,'round',1,'table',1,'pairVersion',0,'result','a','sideA',6,'sideB',2,'first','a'));
+  denied:=false; BEGIN PERFORM public.pokeca_api(p1,'deck',jsonb_build_object('id',ev,'round',1,'deck','TooEarly')); EXCEPTION WHEN SQLSTATE 'P0001' THEN denied:=true; END; ASSERT denied;
+  PERFORM public.pokeca_api(p3,'report',jsonb_build_object('id',ev,'round',1,'table',2,'pairVersion',0,'result','a','sideA',6,'sideB',2,'first','a'));
+  PERFORM public.pokeca_api(p1,'deck',jsonb_build_object('id',ev,'round',1,'deck','NewDeck','deckCode','New123-New456-New789'));
+  PERFORM public.pokeca_api(p2,'deck',jsonb_build_object('id',ev,'round',1,'deck','OpponentNew'));
+  g:=public.pokeca_api(at,'get',jsonb_build_object('id',ev)); ASSERT g#>>'{state,rounds,0,matches,0,deckA}'='OldDeck'; ASSERT g#>>'{state,players,0,deck}'='NewDeck';
+  PERFORM public.pokeca_api(at,'next',jsonb_build_object('id',ev,'revision',g->'revision','matches','[{"a":1,"b":3},{"a":2,"b":4}]'::jsonb));
+  g:=public.pokeca_api(p1,'get',jsonb_build_object('id',ev,'knownRevision',rev)); ASSERT g?'state'; ASSERT g#>>'{state,rounds,1,matches,0,deckA}'='NewDeck'; ASSERT g#>'{state,rounds,1,matches,0,deckB}' IS NULL;
+  denied:=false; BEGIN PERFORM public.pokeca_api(p1,'deck',jsonb_build_object('id',ev,'round',1,'deck','Stale')); EXCEPTION WHEN SQLSTATE 'P0001' THEN denied:=true; END; ASSERT denied;
+  PERFORM public.pokeca_api(p1,'report',jsonb_build_object('id',ev,'round',2,'table',1,'pairVersion',0,'result','b','sideA',2,'sideB',6,'first','b'));
+  PERFORM public.pokeca_api(p2,'report',jsonb_build_object('id',ev,'round',2,'table',2,'pairVersion',0,'result','a','sideA',6,'sideB',2));
+  g:=public.pokeca_api(at,'get',jsonb_build_object('id',ev)); PERFORM public.pokeca_api(at,'finish',jsonb_build_object('id',ev,'revision',g->'revision'));
+  g:=public.pokeca_api(p1,'get',jsonb_build_object('id',ev)); ASSERT g#>>'{state,rounds,0,matches,0,deckB}'='OpponentOld'; ASSERT g#>'{state,players,1,deck}' IS NULL; ASSERT g#>'{state,rounds,1,matches,1,deckA}' IS NULL; ASSERT position('OpponentNew' in g::text)=0;
+  ASSERT g#>>'{state,rounds,0,matches,0,codeB}'='Other1-Other2-Other3';
+  ASSERT g#>'{state,players,1,deckCode}' IS NULL;
+  g:=public.pokeca_api(p1,'analysis','{}'); ASSERT EXISTS(SELECT 1 FROM jsonb_array_elements(g->'matches') mm WHERE mm->>'deckCode'='AbCd12-EfGh34-IjKl56' AND mm->>'opponentDeck'='OpponentOld'); ASSERT EXISTS(SELECT 1 FROM jsonb_array_elements(g->'matches') mm WHERE mm->>'deckCode'='New123-New456-New789' AND mm->>'opponentDeck'='Unrelated3');
+  ASSERT jsonb_array_length(g->'matches')=2; ASSERT EXISTS(SELECT 1 FROM jsonb_array_elements(g->'matches') m WHERE m->>'deck'='OldDeck' AND m->>'result'='win' AND (m->>'first')::boolean); ASSERT EXISTS(SELECT 1 FROM jsonb_array_elements(g->'matches') m WHERE m->>'deck'='NewDeck' AND m->>'result'='lose' AND NOT (m->>'first')::boolean);
+  g:=public.pokeca_api(at,'get',jsonb_build_object('id',ev)); PERFORM public.pokeca_api(at,'archive',jsonb_build_object('id',ev,'revision',g->'revision'));
+  g:=public.pokeca_api(p1,'deck_history','{}'); ASSERT jsonb_array_length(g->'decks')=2; ASSERT (g->'decks')?'OldDeck' AND (g->'decks')?'NewDeck'; ASSERT NOT (g->'decks')?'OpponentNew';
+  g:=public.pokeca_api(p2,'deck_history','{}'); ASSERT (g->'decks')?'OpponentOld' AND NOT (g->'decks')?'OldDeck';
+  denied:=false; BEGIN PERFORM public.pokeca_api(at,'deck_history','{}'); EXCEPTION WHEN SQLSTATE 'P0001' THEN denied:=true; END; ASSERT denied;
+  -- Legacy swiss creation omits mode, and players cannot change deck after the start.
+  c:=public.pokeca_api(at,'create',jsonb_build_object('title','Swiss test','count',4,'rounds',2,'minutes',1,'players',people)); ev:=(c->>'id')::bigint; ASSERT jsonb_array_length(c->'credentials')=0;
+  PERFORM public.pokeca_api(p1,'deck',jsonb_build_object('id',ev,'deck','OldDeck','deckCode','AbCd12-EfGh34-IjKl56'));
+  PERFORM public.pokeca_api(p2,'deck',jsonb_build_object('id',ev,'deck','OpponentOld','deckCode','Other1-Other2-Other3'));
+  PERFORM public.pokeca_api(p3,'deck',jsonb_build_object('id',ev,'deck','Unrelated3'));
+  PERFORM public.pokeca_api(p4,'deck',jsonb_build_object('id',ev,'deck','Unrelated4'));
+  g:=public.pokeca_api(at,'get',jsonb_build_object('id',ev)); ASSERT g#>>'{state,settings,mode}'='swiss';
+  PERFORM public.pokeca_api(at,'next',jsonb_build_object('id',ev,'revision',g->'revision','force',true,'matches',matches));
+  denied:=false; BEGIN PERFORM public.pokeca_api(p1,'deck',jsonb_build_object('id',ev,'round',1,'deck','NoChange')); EXCEPTION WHEN SQLSTATE 'P0001' THEN denied:=true; END; ASSERT denied;
+  RAISE EXCEPTION USING ERRCODE='ZX360',MESSAGE='rollback synthetic test data';
+ EXCEPTION WHEN SQLSTATE 'ZX360' THEN NULL;
+ END;
+ ASSERT (SELECT count(*) FROM pokeca_private.accounts)=before_accounts;
+ ASSERT (SELECT count(*) FROM pokeca_private.events)=before_events;
+ RAISE NOTICE 'PASS V3.6: one-time setup, validation, reset and expiry, legacy login, session invalidation, own library isolation, optional code validation, code snapshots, matchup data, mandatory decks, own deck history, safe late registration, snapshots, deck-change restrictions, privacy, revision, analysis, account reuse, swiss compatibility';
+END $$;
