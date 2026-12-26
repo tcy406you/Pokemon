@@ -1,5 +1,5 @@
 const MAX_BODY=32768;
-const actions=new Set(['list','get','create','logout','deck','reissue','report','correct','cancel_ready','drop','next','timer','finish','archive','users','user_reset','user_update','audit','analysis','repair']);
+const actions=new Set(['list','get','create','logout','deck','reissue','report','correct','cancel_ready','drop','next','timer','finish','archive','users','user_reset','user_update','audit','analysis','repair','user_delete','event_delete','force_end']);
 const headers={'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','X-Frame-Options':'DENY'};
 const json=(obj,status=200)=>new Response(JSON.stringify(obj),{status,headers});
 const error=(message,status)=>json({error:message},status);
