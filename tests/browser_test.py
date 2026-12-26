@@ -17,10 +17,14 @@ def backend(url,req):
    u=next(x for x in users if x['id']==d['accountId']);out={'credentials':[dict(u,password='new123456789abc')] }
   elif a=='user_update':
    u=next(x for x in users if x['id']==d['accountId']);u.update(name=d['name'],twitterId=d['twitterId']);out={'ok':True}
+  elif a=='user_delete':
+   users=[u for u in users if u['id']!=d['accountId']];out={'ok':True}
+  elif a=='event_delete':state=None;archived=False;out={'ok':True}
+  elif a=='force_end':state['phase']='cancelled';state['timer']=None;archived=True;rev+=1;out={'ok':True}
   elif a=='audit':out={'audit':[{'id':1,'at':'2026-12-26T00:00:00Z','actor':'admin','action':'user_reset','target_id':1}]}
   elif a=='analysis':out={'entries':[{'eventId':1,'deck':'秘密デッキ1'}],'matches':[{'eventId':1,'deck':'秘密デッキ1','result':'win','first':True}]}
   elif a=='create':
-   state={'phase':'ready','settings':{k:d[k] for k in ('title','count','rounds','minutes')},'players':[dict(p,id=i+1,seed=i,deck='',logged=False,dropped=False) for i,p in enumerate(d['players'])],'rounds':[],'timer':None};rev+=1;creds=[dict(p,password='testpass12345678') for p in d['players'] if not any(u['twitterId']==p['twitterId'] for u in users)];users.extend([dict(p,id=len(users)+i+1,count=1,lastAt='2026-12-26') for i,p in enumerate(creds)]);out={'id':1,'credentials':creds}
+   archived=False;state={'phase':'ready','settings':{k:d[k] for k in ('title','count','rounds','minutes')},'players':[dict(p,id=i+1,seed=i,deck='',logged=False,dropped=False) for i,p in enumerate(d['players'])],'rounds':[],'timer':None};rev+=1;creds=[dict(p,password='testpass12345678') for p in d['players'] if not any(u['twitterId']==p['twitterId'] for u in users)];users.extend([dict(p,id=len(users)+i+1,count=1,lastAt='2026-12-26') for i,p in enumerate(creds)]);out={'id':1,'credentials':creds}
   elif a=='get':
    if me and not state['players'][me-1]['logged']:
     state['players'][me-1]['logged']=True;rev+=1
@@ -49,7 +53,7 @@ with sync_playwright() as pw:
  browser=pw.chromium.launch(executable_path='/usr/bin/chromium',args=['--no-sandbox'],headless=True)
  errors=[]
  def page(role,h):
-  ctx=browser.new_context(viewport={'width':390,'height':844});p=ctx.new_page();p.on('pageerror',lambda e:errors.append(str(e)));p.on('dialog',lambda d:d.accept());p.expose_function('mockRPC',backend)
+  ctx=browser.new_context(viewport={'width':390,'height':844});p=ctx.new_page();p.on('pageerror',lambda e:errors.append(str(e)));p.on('dialog',lambda d:d.accept(d.message.split('：')[-1] if d.type=='prompt' and '大会名を入力' in d.message else '@'+d.message.split('@')[-1].split(' ')[0] if d.type=='prompt' and '削除する場合' in d.message else ''));p.expose_function('mockRPC',backend)
   html=(root/'site'/'index.html').read_text();html=html.replace('<link rel="stylesheet" href="style.css">','<style>'+(root/'site'/'style.css').read_text()+'</style>');html=__import__('re').sub(r'<script defer src="[^"]+"></script>','',html);scripts="<script>window.fetch=async (url,options)=>({ok:true,json:async()=>await window.mockRPC(url,JSON.parse(options.body))});</script>"+''.join('<script>'+ (root/'site'/x).read_text()+'</script>' for x in ['engine.js','qr.js','extras.js','app.js']);p.set_content(html.replace('</body>',scripts+'</body>'));p.locator('[name=role]').select_option(role);p.locator('[name=handle]').fill(h);p.locator('[name=password]').fill('testpass12345678');p.get_by_role('button',name='ログイン',exact=True).click();p.get_by_text('ログインしました。').wait_for();return p
  host=page('admin','admin');host.locator('[name=count]').fill('4');host.locator('[name=rounds]').fill('1');host.locator('[name=minutes]').fill('1');host.locator('[name=title]').fill('テスト大会');host.locator('[name=name0]').wait_for()
  for i in range(4):host.locator(f'[name=name{i}]').fill('選手'+str(i+1));host.locator(f'[name=id{i}]').fill('player'+str(i+1))
@@ -60,18 +64,23 @@ with sync_playwright() as pw:
  host.get_by_role('button',name='再抽選',exact=True).click();host.get_by_text('更新しました。').wait_for();assert state['rounds'][0]['pairVersion']==1
  p=pages[0];p.get_by_role('button',name='最新情報を取得').click();p.get_by_text('現在 1/1回戦').wait_for();assert '秘密デッキ2' not in p.locator('body').inner_text();assert p.get_by_role('button',name='結果登録',exact=True).count()==1
  p.get_by_role('button',name='結果登録',exact=True).click();p.locator('[name=result]').select_option('a');p.locator('[name=sideA]').select_option('6');p.locator('[name=sideB]').select_option('3');p.locator('[name=first]').select_option('a');p.get_by_role('button',name='確定登録').click();p.get_by_text('1/2 件登録済み',exact=False).wait_for()
- host.get_by_role('button',name='最新情報を取得').click();host.get_by_text('1/2 件登録済み',exact=False).wait_for();host.get_by_role('button',name='結果登録',exact=True).click();host.locator('[name=result]').select_option('draw');host.locator('[name=sideA]').select_option('0');host.locator('[name=sideB]').select_option('0');host.get_by_role('button',name='確定登録').click();host.get_by_role('button',name='大会終了・結果公開').click();host.get_by_text('最終順位',exact=True).wait_for()
+ host.get_by_role('button',name='最新情報を取得').click();host.get_by_text('1/2 件登録済み',exact=False).wait_for();host.get_by_role('button',name='結果登録',exact=True).click();host.locator('[name=result]').select_option('draw');host.locator('[name=sideA]').select_option('0');host.locator('[name=sideB]').select_option('0');host.get_by_role('button',name='確定登録').click();host.get_by_role('button',name='大会終了・結果公開').click();host.get_by_text('最終順位',exact=True).wait_for();host.get_by_text('大会別デッキ使用率・勝率').wait_for();assert '25.00%' in host.locator('body').inner_text()
  p.get_by_role('button',name='最新情報を取得').click();p.get_by_text('個人別対戦結果').wait_for();m=next(m for m in state['rounds'][0]['matches'] if 1 in (m['a'],m['b']));opp=m['b'] if m['a']==1 else m['a'];body=p.locator('body').inner_text();assert '秘密デッキ'+str(opp) in body
  for i in range(2,5):
   if i!=opp: assert '秘密デッキ'+str(i) not in body
  host.get_by_role('button',name='大会を保存して初期化').click();host.get_by_role('heading',name='新しい大会を作成',exact=True).wait_for();assert not errors,errors
  host.get_by_role('button',name='ユーザー管理',exact=True).click();host.locator('#userSearch').fill('@player1');assert host.locator('#userRows .user32').count()==1
  host.locator('#userRows').get_by_role('button',name='PWリセット').click();host.get_by_text('発行パスワード一覧（主催者のみ）').wait_for();assert host.locator('code').first.inner_text()=='new123456789abc'
- host.get_by_role('button',name='一覧を閉じる').click();host.get_by_role('button',name='操作履歴',exact=True).click();host.get_by_text('主催者の操作履歴（最新200件）').wait_for()
- host.get_by_role('button',name='累積・デッキ分析',exact=True).click();host.get_by_text('デッキ別戦績・使用率').wait_for();assert '100.00%' in host.locator('body').inner_text()
- host.get_by_role('button',name='大会管理',exact=True).click();host.locator('#bulkBox summary').click();host.locator('#bulkText').fill('N1,@n1\nN2,@n2');host.get_by_role('button',name='一括入力を反映').click();assert host.locator('[name=count]').input_value()=='2';assert host.locator('[name=name0]').input_value()=='N1'
- host.locator('#pickerBox summary').click();host.get_by_role('button',name='登録済みユーザーを読み込む').click();host.locator('#pickSearch').fill('player2');host.locator('[data-pick]').check();host.get_by_role('button',name='選択したユーザーを入力欄に追加').click();assert host.locator('[name=count]').input_value()=='3'
- host.get_by_role('button',name='大会URL・QR',exact=True).click();host.locator('.qr32').wait_for();assert not errors,errors
- host.set_viewport_size({'width':320,'height':800});assert host.evaluate('document.documentElement.scrollWidth<=innerWidth')
- print('V3.2 mock UI: reroll, search, password reset, audit, analysis, CSV, picker, QR, 320px: PASS')
+ host.get_by_role('button',name='一覧を閉じる').click();assert host.get_by_role('button',name='操作履歴',exact=True).count()==0;assert host.get_by_role('button',name='累積・デッキ分析',exact=True).count()==0
+ host.locator('#userRows').get_by_role('button',name='削除',exact=True).click();host.get_by_text('ユーザーを削除しました。').wait_for();assert not any(u['twitterId']=='player1' for u in users);assert state['players'][0]['twitterId']=='player1'
+ host.get_by_role('button',name='大会URL・QR',exact=True).click();host.locator('.qr32').wait_for();assert host.get_by_role('button',name='大会URL・QR',exact=True).get_attribute('aria-pressed')=='true';assert host.locator('#userRows').count()==0;assert host.get_by_text('大会別デッキ使用率・勝率').count()==0;assert host.get_by_text('全体の累積戦績・デッキ分析').count()==0
+ host.get_by_role('button',name='大会管理',exact=True).click();host.locator('#eventPick').select_option('1');host.get_by_text('大会別デッキ使用率・勝率').wait_for();host.get_by_role('button',name='この大会を削除').click();host.get_by_role('heading',name='新しい大会を作成').wait_for();assert state is None;assert len(users)==3
+ host.locator('#bulkBox summary').click();host.locator('#bulkText').fill('N1,@n1\nN2,@n2');host.get_by_role('button',name='一括入力を反映').click();assert host.locator('[name=count]').input_value()=='2';assert host.locator('[name=name0]').input_value()=='N1'
+ host.get_by_role('button',name='既存ユーザーから一括選択',exact=True).click();host.locator('#pickerDialog[open]').wait_for();host.locator('#pickSearch').fill('player2');host.locator('[data-pick]').check();host.get_by_role('button',name='選択したユーザーを入力欄に追加').click();assert host.locator('[name=count]').input_value()=='3';assert host.locator('#pickerDialog[open]').count()==0
+ host.set_viewport_size({'width':320,'height':800});assert host.evaluate('document.documentElement.scrollWidth<=innerWidth');host.get_by_role('button',name='既存ユーザーから一括選択',exact=True).click();host.locator('#pickerDialog[open]').wait_for();assert host.evaluate('document.querySelector("#pickerDialog").getBoundingClientRect().width<=innerWidth');host.get_by_role('button',name='閉じる',exact=True).click()
+ host.locator('[name=title]').fill('Cancelled test');host.get_by_role('button',name='参加者確定・パスワード発行').click();host.get_by_role('button',name='強制終了（中止）').wait_for();host.get_by_role('button',name='大会開始・第1回戦を抽選').click();host.get_by_text('現在 1/4回戦').wait_for();host.get_by_role('button',name='強制終了（中止）').click();host.get_by_role('heading',name='新しい大会を作成').wait_for();assert state['phase']=='cancelled' and state['timer'] is None and archived;host.locator('#eventPick').select_option('1');host.get_by_text('大会は中止されました').wait_for();assert host.get_by_text('大会別デッキ使用率・勝率').count()==0
+ # Player retains own analysis, no admin menus.
+ p.get_by_role('button',name='個人累積戦績',exact=True).click();p.get_by_text('デッキ別戦績・使用率').wait_for();assert p.get_by_role('button',name='ユーザー管理',exact=True).count()==0
+ assert not errors,errors
+ print('V3.3 mocked UI: modal picker, tab isolation, user deletion/history retention, tournament deletion, forced cancellation, event deck analysis, participant cumulative, 320px: PASS')
  print('Mobile Chromium: admin + 4 player contexts, create/passwords/decks/pairing/results/finish/privacy display/archive: PASS (mock API)');browser.close()
