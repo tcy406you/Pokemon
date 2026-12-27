@@ -68,7 +68,7 @@ begin
     select * into cal from pokeca_private.scheduled_events where id=sid for update;
     if not found or cal.cancelled or cal.tournament_id is not null or cal.start_at<=now() or cal.revision is distinct from (p_data->>'revision')::int then raise exception '編集できません。最新情報を確認してください'; end if;
     if row(cal.title,cal.location,cal.start_at,cal.end_at,cal.items,cal.eligibility,cal.prohibitions,cal.disclaimer) is distinct from row(title,loc,starts,ends,items,eligibility,prohibitions,disclaimer) then
-     update pokeca_private.scheduled_events set title=pokeca_api.title,location=loc,start_at=starts,end_at=ends,items=pokeca_api.items,eligibility=pokeca_api.eligibility,prohibitions=pokeca_api.prohibitions,disclaimer=pokeca_api.disclaimer,revision=revision+1 where id=sid;
+     update pokeca_private.scheduled_events set title=trim(p_data->>'title'),location=loc,start_at=starts,end_at=ends,items=trim(p_data->>'items'),eligibility=trim(p_data->>'eligibility'),prohibitions=trim(p_data->>'prohibitions'),disclaimer=trim(p_data->>'disclaimer'),revision=revision+1 where id=sid;
     end if;
    end if;
    perform pokeca_private.log_action(a.id,p_action,null,null,jsonb_build_object('scheduleId',sid));
