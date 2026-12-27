@@ -1,0 +1,76 @@
+-- Disposable PostgreSQL only. All synthetic records rolled back.
+DO $$
+DECLARE
+ h text:='v38_'||substr(md5(clock_timestamp()::text),1,7); at text; p1 text; p2 text; p3 text; p4 text; sid bigint; ev bigint; g jsonb; c jsonb; d jsonb; payload jsonb; rev int; denied boolean; account1 bigint; before_events bigint; before_accounts bigint; before_decks bigint; before_schedule bigint; before_responses bigint; original_hash text; original_state jsonb; month_text text; day_text text;
+BEGIN
+ PERFORM set_config('plpgsql.check_asserts','on',true);
+ SELECT count(*) INTO before_events FROM pokeca_private.events;
+ SELECT count(*) INTO before_accounts FROM pokeca_private.accounts;
+ SELECT count(*) INTO before_decks FROM pokeca_private.my_decks;
+ SELECT count(*) INTO before_schedule FROM pokeca_private.scheduled_events;
+ SELECT count(*) INTO before_responses FROM pokeca_private.event_responses;
+ BEGIN
+  IF EXISTS(SELECT 1 FROM pokeca_private.events WHERE NOT archived) THEN RAISE EXCEPTION 'Use isolated test database'; END IF;
+  PERFORM pokeca_private.set_admin(h,'AdminTest123456');
+  at:=public.pokeca_login('admin',h,'AdminTest123456')->>'token'; ASSERT at IS NOT NULL;
+  c:=public.pokeca_api(at,'user_invite',jsonb_build_object('name','A','twitterId',h||'1'));p1:=public.pokeca_set_password(h||'1',c#>>'{credentials,0,password}','Player1Password2026')->>'token';
+  c:=public.pokeca_api(at,'user_invite',jsonb_build_object('name','B','twitterId',h||'2'));p2:=public.pokeca_set_password(h||'2',c#>>'{credentials,0,password}','Player2Password2026')->>'token';
+  c:=public.pokeca_api(at,'user_invite',jsonb_build_object('name','C','twitterId',h||'3'));p3:=public.pokeca_set_password(h||'3',c#>>'{credentials,0,password}','Player3Password2026')->>'token';
+  c:=public.pokeca_api(at,'user_invite',jsonb_build_object('name','D','twitterId',h||'4'));p4:=public.pokeca_set_password(h||'4',c#>>'{credentials,0,password}','Player4Password2026')->>'token';
+  ASSERT p1 IS NOT NULL AND p2 IS NOT NULL AND p3 IS NOT NULL AND p4 IS NOT NULL;
+  SELECT id,password_hash INTO account1,original_hash FROM pokeca_private.accounts WHERE role='player' AND handle=h||'1';
+  PERFORM public.pokeca_api(p1,'my_deck_save',jsonb_build_object('name','KeepDeck','code','AbCd12-EfGh34-IjKl56'));
+  day_text:=to_char((now() at time zone 'Asia/Tokyo')+interval '2 days','YYYY-MM-DD'); month_text:=left(day_text,7);
+  payload:=jsonb_build_object('title','Event calendar test','location','Tokyo room','startAt',day_text||'T13:00','endAt',day_text||'T16:00','items',E'Deck\nDice','eligibility','Registered users','prohibitions','No cheating','disclaimer','Read the venue rules');
+  denied:=false; BEGIN PERFORM public.pokeca_api(p1,'schedule_save',payload); EXCEPTION WHEN SQLSTATE 'P0001' THEN denied:=true; END; ASSERT denied;
+  c:=public.pokeca_api(at,'schedule_save',payload); sid:=(c->>'id')::bigint; ASSERT sid IS NOT NULL;
+  g:=public.pokeca_api(p1,'schedule_list',jsonb_build_object('month',month_text)); ASSERT EXISTS(SELECT 1 FROM jsonb_array_elements(g->'events') x WHERE (x->>'id')::bigint=sid);
+  g:=public.pokeca_api(p1,'schedule_get',jsonb_build_object('scheduleId',sid)); ASSERT g#>>'{event,location}'='Tokyo room' AND g#>>'{event,status}'='unanswered' AND g->'responses'='[]'::jsonb;
+  rev:=(g#>>'{event,revision}')::int;
+  denied:=false; BEGIN PERFORM public.pokeca_api(p1,'schedule_rsvp',jsonb_build_object('scheduleId',sid,'revision',rev,'status','yes','consent',false)); EXCEPTION WHEN SQLSTATE 'P0001' THEN denied:=true; END; ASSERT denied;
+  PERFORM public.pokeca_api(p1,'schedule_rsvp',jsonb_build_object('scheduleId',sid,'revision',rev,'status','yes','consent',true));
+  PERFORM public.pokeca_api(p2,'schedule_rsvp',jsonb_build_object('scheduleId',sid,'revision',rev,'status','no'));
+  g:=public.pokeca_api(p3,'schedule_get',jsonb_build_object('scheduleId',sid)); ASSERT g->'responses'='[]'::jsonb AND g#>>'{event,status}'='unanswered';
+  g:=public.pokeca_api(at,'schedule_get',jsonb_build_object('scheduleId',sid)); ASSERT jsonb_array_length(g->'responses')=2;
+  ASSERT EXISTS(SELECT 1 FROM pokeca_private.event_responses r WHERE r.schedule_id=sid AND r.account_id=account1 AND r.agreed_at IS NOT NULL AND r.consent_snapshot->>'prohibitions'='No cheating');
+  PERFORM public.pokeca_api(at,'schedule_save',payload||jsonb_build_object('scheduleId',sid,'revision',rev,'location','New room'));
+  g:=public.pokeca_api(p1,'schedule_get',jsonb_build_object('scheduleId',sid)); ASSERT g#>>'{event,status}'='reconfirm' AND g#>>'{event,location}'='New room';
+  denied:=false; BEGIN PERFORM public.pokeca_api(p1,'schedule_rsvp',jsonb_build_object('scheduleId',sid,'revision',rev,'status','yes','consent',true)); EXCEPTION WHEN SQLSTATE 'P0001' THEN denied:=true; END; ASSERT denied;
+  rev:=(g#>>'{event,revision}')::int;
+  PERFORM public.pokeca_api(p1,'schedule_rsvp',jsonb_build_object('scheduleId',sid,'revision',rev,'status','yes','consent',true));
+  PERFORM public.pokeca_api(p2,'schedule_rsvp',jsonb_build_object('scheduleId',sid,'revision',rev,'status','yes','consent',true));
+  PERFORM public.pokeca_api(p3,'schedule_rsvp',jsonb_build_object('scheduleId',sid,'revision',rev,'status','yes','consent',true));
+  c:=public.pokeca_api(at,'create',jsonb_build_object('scheduleId',sid,'scheduleRevision',rev,'mode','casual','rounds',2,'minutes',25));ev:=(c->>'id')::bigint;ASSERT c->'credentials'='[]'::jsonb;
+  g:=public.pokeca_api(at,'get',jsonb_build_object('id',ev)); ASSERT g#>>'{state,settings,count}'='3' AND g#>>'{state,settings,title}'='Event calendar test';
+  -- P4 has not agreed; direct late addition cannot bypass consent.
+  denied:=false; BEGIN PERFORM public.pokeca_api(at,'add_player',jsonb_build_object('id',ev,'revision',g->'revision','name','D','twitterId',h||'4')); EXCEPTION WHEN SQLSTATE 'P0001' THEN denied:=true; END; ASSERT denied;
+  denied:=false; BEGIN PERFORM public.pokeca_api(p1,'remove_player',jsonb_build_object('id',ev,'revision',g->'revision','player',1)); EXCEPTION WHEN SQLSTATE 'P0001' THEN denied:=true; END; ASSERT denied;
+  PERFORM public.pokeca_api(at,'remove_player',jsonb_build_object('id',ev,'revision',g->'revision','player',1));
+  g:=public.pokeca_api(at,'get',jsonb_build_object('id',ev));ASSERT g#>>'{state,settings,count}'='2' AND g#>>'{state,players,0,twitterId}'=h||'2' AND g#>>'{state,players,0,id}'='1';
+  ASSERT (SELECT password_hash FROM pokeca_private.accounts WHERE id=account1)=original_hash;
+  g:=public.pokeca_api(p1,'my_decks','{}'); ASSERT g#>>'{decks,0,name}'='KeepDeck';
+  g:=public.pokeca_api(p1,'schedule_get',jsonb_build_object('scheduleId',sid)); ASSERT g#>>'{event,status}'='no';
+  denied:=false; BEGIN PERFORM public.pokeca_api(p1,'get',jsonb_build_object('id',ev)); EXCEPTION WHEN SQLSTATE 'P0001' THEN denied:=true; END; ASSERT denied;
+  g:=public.pokeca_api(at,'get',jsonb_build_object('id',ev));
+  denied:=false; BEGIN PERFORM public.pokeca_api(at,'reissue',jsonb_build_object('id',ev,'revision',(g->>'revision')::int-1,'player',1)); EXCEPTION WHEN SQLSTATE 'P0001' THEN denied:=true; END; ASSERT denied;
+  PERFORM public.pokeca_api(p4,'schedule_rsvp',jsonb_build_object('scheduleId',sid,'revision',rev,'status','yes','consent',true));
+  g:=public.pokeca_api(at,'get',jsonb_build_object('id',ev));PERFORM public.pokeca_api(at,'add_player',jsonb_build_object('id',ev,'revision',g->'revision','name','D','twitterId',h||'4'));
+  PERFORM public.pokeca_api(p2,'deck',jsonb_build_object('id',ev,'deck','B deck'));
+  PERFORM public.pokeca_api(p3,'deck',jsonb_build_object('id',ev,'deck','C deck'));
+  PERFORM public.pokeca_api(p4,'deck',jsonb_build_object('id',ev,'deck','D deck'));
+  g:=public.pokeca_api(at,'get',jsonb_build_object('id',ev));PERFORM public.pokeca_api(at,'next',jsonb_build_object('id',ev,'revision',g->'revision','force',true,'matches','[{"a":1,"b":2},{"a":3,"b":null}]'::jsonb));
+  g:=public.pokeca_api(at,'get',jsonb_build_object('id',ev));denied:=false; BEGIN PERFORM public.pokeca_api(at,'remove_player',jsonb_build_object('id',ev,'revision',g->'revision','player',1)); EXCEPTION WHEN SQLSTATE 'P0001' THEN denied:=true; END; ASSERT denied;
+  ASSERT NOT has_table_privilege('pokeca_runtime','pokeca_private.scheduled_events','SELECT');
+  ASSERT NOT has_table_privilege('pokeca_runtime','pokeca_private.event_responses','SELECT');
+  c:=public.pokeca_api(at,'schedule_save',payload||jsonb_build_object('title','Cancel me'));PERFORM public.pokeca_api(at,'schedule_cancel',jsonb_build_object('scheduleId',c->'id','revision',1));
+  g:=public.pokeca_api(p1,'schedule_get',jsonb_build_object('scheduleId',c->'id'));ASSERT (g#>>'{event,cancelled}')::boolean AND NOT (g#>>'{event,open}')::boolean;
+  RAISE EXCEPTION USING ERRCODE='ZX380',MESSAGE='rollback synthetic data';
+ EXCEPTION WHEN SQLSTATE 'ZX380' THEN NULL;
+ END;
+ ASSERT (SELECT count(*) FROM pokeca_private.events)=before_events;
+ ASSERT (SELECT count(*) FROM pokeca_private.accounts)=before_accounts;
+ ASSERT (SELECT count(*) FROM pokeca_private.my_decks)=before_decks;
+ ASSERT (SELECT count(*) FROM pokeca_private.scheduled_events)=before_schedule;
+ ASSERT (SELECT count(*) FROM pokeca_private.event_responses)=before_responses;
+ RAISE NOTICE 'PASS V3.8: calendar, RSVP and consent, reconsent, admin-only responses, linked tournament creation, prestart cancellation, retained account/deck, late entry consent, no removal after start';
+END $$;
