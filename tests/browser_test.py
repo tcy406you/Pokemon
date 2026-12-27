@@ -19,7 +19,7 @@ def backend(url,req):
   elif a=='schedule_save':
    assert admin
    sid=d.get('scheduleId') or len(schedules)+1
-   schedules[sid]=dict(d,id=sid,revision=schedules.get(sid,{}).get('revision',0)+1,cancelled=False,tournamentId=None)
+   schedules[sid]=dict(d,id=sid,revision=schedules.get(sid,{}).get('revision',0)+1,cancelled=False,tournamentId=None,items='レギュレーションに沿った60枚デッキ\nダメカン（ダメージカウンター）\n各種マーカー\nポケモンコイン\nスマートフォン',eligibility='開催日時点で満18歳以上の方（高校生以下は参加不可）',prohibitions='不正行為禁止',disclaimer='会場のルールを守る')
    schedules[sid].update(startAt=d['startAt']+'+09:00',endAt=d['endAt']+'+09:00');out={'id':sid}
   elif a=='schedule_list':
    out={'events':[dict(e,status=responses.get((e['id'],token),{}).get('status','unanswered')) for e in schedules.values() if e['startAt'][:7]==d['month']]}
@@ -163,16 +163,18 @@ with sync_playwright() as pw:
  for i,h in enumerate(['late_a','late_b','late_c']):host.locator(f'[name=name{i}]').fill('Cancel '+str(i));host.locator(f'[name=id{i}]').fill(h)
  host.get_by_role('button',name='参加者確定・設定コード発行').click();host.get_by_role('heading',name='取消テスト').wait_for();host.locator('.user32').filter(has_text='Cancel 1').get_by_role('button',name='参加取消').click();host.get_by_text('Cancel 1',exact=False).wait_for(state='detached');assert len(state['players'])==2
  host.get_by_role('button',name='イベントカレンダー',exact=True).click();host.get_by_role('button',name='イベントを登録').click();day=(datetime.now(timezone(timedelta(hours=9)))+timedelta(days=2)).strftime('%Y-%m-%d')
- for key,val in [('title','次回交流会'),('location','神田'),('startAt',day+'T13:00'),('endAt',day+'T16:00'),('items','デッキ\nダメカン'),('eligibility','登録ユーザー'),('prohibitions','不正行為禁止'),('disclaimer','会場のルールを守る')]:host.locator('#calForm [name='+key+']').fill(val)
- host.get_by_role('button',name='イベントを保存').click();host.get_by_role('heading',name='次回交流会').wait_for();assert host.get_by_text('ダメカン',exact=True).is_visible()
+ for key,val in [('title','次回交流会'),('location','神田'),('startAt',day+'T13:00'),('endAt',day+'T16:00')]:host.locator('#calForm [name='+key+']').fill(val)
+ assert host.locator('#calForm textarea').count()==0;assert not host.locator('#calFeeField').is_visible();host.locator('[name=feeEnabled]').check();host.locator('[name=feeYen]').fill('500');host.get_by_role('button',name='イベントを保存').click();host.get_by_role('heading',name='次回交流会').wait_for();assert host.get_by_text('ダメカン（ダメージカウンター）',exact=True).is_visible();assert host.get_by_text('参加費：500円',exact=True).count()>=1
  lc.get_by_role('button',name='イベントカレンダー',exact=True).click()
  if host.locator('body').inner_text() and day[:7]!=datetime.now(timezone(timedelta(hours=9))).strftime('%Y-%m'):lc.get_by_role('button',name='翌月').click()
- lc.get_by_role('button',name='詳細・出欠').click();lc.get_by_role('heading',name='次回交流会').wait_for();assert lc.get_by_text('デッキ',exact=True).is_visible()
- lc.get_by_role('button',name='参加希望を登録').click();assert not responses
- lc.locator('#calRsvp [name=consent]').check();lc.get_by_role('button',name='参加希望を登録').click();lc.get_by_text('回答：参加希望',exact=True).wait_for();assert responses[(1,'late_c')]['status']=='yes'
+ lc.get_by_role('button',name='詳細・出欠').click();lc.get_by_role('heading',name='次回交流会').wait_for();assert lc.get_by_text('レギュレーションに沿った60枚デッキ',exact=True).is_visible()
+ assert lc.get_by_role('button',name='参加希望を登録').is_disabled();assert not responses
+ lc.locator('#calRsvp [name=consent]').check();assert lc.get_by_role('button',name='参加希望を登録').is_disabled();lc.locator('#calRsvp [name=confirmed]').check();lc.get_by_role('button',name='参加希望を登録').click();lc.get_by_text('回答：参加希望',exact=True).wait_for();assert responses[(1,'late_c')]['status']=='yes'
  lc.get_by_role('button',name='不参加を登録').click();lc.get_by_text('回答：不参加',exact=True).wait_for()
  host.get_by_role('button',name='カレンダーへ戻る').click();host.get_by_role('button',name='詳細・出欠').click();host.get_by_text('不参加 1名',exact=False).wait_for()
  assert not errors,errors
+ host.get_by_role('button',name='カレンダーへ戻る').click();assert host.evaluate('''()=>{const b=[...document.querySelectorAll('.nav-grid button')].map(x=>x.getBoundingClientRect());return b.length===4&&b.slice(0,3).every(r=>Math.abs(r.width-b[0].width)<1&&r.height===b[0].height&&r.y===b[0].y)&&b[3].y>b[0].bottom&&Math.abs(b[3].height-b[0].height)<1}''');assert host.evaluate('''()=>{const b=[...document.querySelectorAll('.cal-day')].map(x=>x.getBoundingClientRect());return b.every(r=>Math.abs(r.width-b[0].width)<1&&r.height===b[0].height)}''')
+ print('V3.9 mocked UI: uniform navigation/calendar, fixed checklist, optional fee and two consent checks: PASS')
  print('V3.8 mocked UI: cancel registration, calendar, event details and consent/RSVP: PASS')
  print('V3.7 mocked UI: late entrant dialog, registration, preserved pairing and next round: PASS')
  print('V3.6 mocked UI: setup code, password confirmation, no password in sessionStorage: PASS')
