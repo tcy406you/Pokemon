@@ -1,7 +1,7 @@
 'use strict';
 const MAX=32;
 const randomShuffle=(a,rng=Math.random)=>{a=[...a];for(let i=a.length-1;i>0;i--){const j=Math.floor(rng()*(i+1));[a[i],a[j]]=[a[j],a[i]];}return a;};
-function activePlayers(s){return s.players.filter(p=>!p.dropped);}
+function activePlayers(s){return s.players.filter(p=>!p.dropped&&(p.joinRound||1)<=s.rounds.length+1);}
 function stats(s){
  const map=new Map(s.players.map(p=>[p.id,{...p,w:0,l:0,d:0,bye:0,points:0,played:0,mwp:null,omw:null,oomw:null,opps:[]}])) ;
  for(const r of s.rounds)for(const m of r.matches){
