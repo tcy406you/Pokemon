@@ -32,7 +32,7 @@ jobs:
           PG_CONTAINER: ${{ job.services.postgres.id }}
         run: |
           set -euo pipefail
-          for file in db/setup.sql db/migrate_v32.sql db/migrate_v33.sql db/migrate_v34.sql db/migrate_v341.sql db/smoke_v341.sql db/migrate_v35.sql db/smoke_v341.sql db/smoke_v35.sql db/migrate_v36.sql db/smoke_v36.sql db/ready_v37_before.sql db/migrate_v37.sql db/ready_v37_after.sql db/smoke_v37.sql db/migrate_v38.sql db/smoke_v38.sql; do
+          for file in db/setup.sql db/migrate_v32.sql db/migrate_v33.sql db/migrate_v34.sql db/migrate_v341.sql db/smoke_v341.sql db/migrate_v35.sql db/smoke_v341.sql db/smoke_v35.sql db/migrate_v36.sql db/smoke_v36.sql db/ready_v37_before.sql db/migrate_v37.sql db/ready_v37_after.sql db/smoke_v37.sql db/ready_v38_before.sql db/migrate_v38.sql db/ready_v38_after.sql db/smoke_v38.sql; do
             echo "Testing $file"
             docker exec -i "$PG_CONTAINER" psql -X -U postgres -d pokeca_ci -v ON_ERROR_STOP=1 < "$file"
           done
