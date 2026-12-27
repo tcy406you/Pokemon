@@ -2,7 +2,7 @@
 begin;
 select pg_advisory_xact_lock(774301);
 do $$ begin
- if exists(select 1 from pokeca_private.events where not archived) then raise exception '大会を終了・保存してから更新してください'; end if;
+ if exists(select 1 from pokeca_private.events where not archived and not (state->>'phase'='ready' and jsonb_array_length(state->'rounds')=0 and state->'timer'='null'::jsonb)) then raise exception '対戦表生成済みの大会を終了・保存してから更新してください'; end if;
  if to_regprocedure('public.pokeca_set_password(text,text,text)') is null then raise exception 'Ver.3.6が必要です'; end if;
 end $$;
 create or replace function public.pokeca_api(p_token text,p_action text,p_data jsonb default '{}'::jsonb) returns jsonb
