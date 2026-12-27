@@ -32,7 +32,7 @@ begin
  select ac.* into a from pokeca_private.accounts ac join pokeca_private.sessions se on se.account_id=ac.id where se.token_hash=encode(extensions.digest(p_token,'sha256'),'hex') and se.expires_at>now();
  if a.id is null or a.password_setup_required then raise exception 'AUTH: セッション期限切れです'; end if;
  admin:=a.role='admin';
- if admin and p_action not in ('list','get','users','audit','analysis','deck_history','logout') then perform pg_advisory_xact_lock(774301); end if;
+ if (admin and p_action not in ('list','get','users','audit','analysis','deck_history','logout','schedule_list','schedule_get')) or p_action='schedule_rsvp' then perform pg_advisory_xact_lock(774301); end if;
  if p_action='logout' then delete from pokeca_private.sessions where token_hash=encode(extensions.digest(p_token,'sha256'),'hex'); return '{}'::jsonb; end if;
  if p_action is null or jsonb_typeof(p_data) is distinct from 'object' then raise exception '操作が不正です'; end if;
  if p_action in ('schedule_list','schedule_get','schedule_save','schedule_cancel','schedule_rsvp','user_invite') then
@@ -82,12 +82,13 @@ begin
    select * into reply from pokeca_private.event_responses where schedule_id=sid and account_id=a.id;
    history:='[]'::jsonb;
    if admin then
-    select coalesce(jsonb_agg(jsonb_build_object('name',coalesce(ac.display_name,ac.handle),'twitterId',ac.handle,'status',case when r.status='yes' and r.terms_revision<>cal.revision then 'reconfirm' else r.status end,'agreedAt',r.agreed_at,'respondedAt',r.responded_at,'termsRevision',r.terms_revision) order by ac.handle),'[]') into history
+    select coalesce(jsonb_agg(jsonb_build_object('name',coalesce(ac.display_name,ac.handle),'twitterId',ac.handle,'status',case when r.status='yes' and r.terms_revision<>cal.revision then 'reconfirm' else r.status end,'agreedAt',r.agreed_at,'respondedAt',r.responded_at,'termsRevision',r.terms_revision,'registered',exists(select 1 from pokeca_private.events ev cross join lateral jsonb_array_elements(ev.state->'players') pl where ev.id=cal.tournament_id and (pl->>'accountId')::bigint=ac.id)) order by ac.handle),'[]') into history
     from pokeca_private.event_responses r join pokeca_private.accounts ac on ac.id=r.account_id where r.schedule_id=sid;
    end if;
-   return jsonb_build_object('event',jsonb_build_object('id',cal.id,'title',cal.title,'location',cal.location,'startAt',cal.start_at,'endAt',cal.end_at,'items',cal.items,'eligibility',cal.eligibility,'prohibitions',cal.prohibitions,'disclaimer',cal.disclaimer,'revision',cal.revision,'cancelled',cal.cancelled,'tournamentId',cal.tournament_id,'open',not cal.cancelled and cal.tournament_id is null and cal.start_at>now(),'status',case when reply.status='yes' and reply.terms_revision<>cal.revision then 'reconfirm' else coalesce(reply.status,'unanswered') end,'agreedAt',reply.agreed_at),'responses',history);
+   return jsonb_build_object('event',jsonb_build_object('id',cal.id,'title',cal.title,'location',cal.location,'startAt',cal.start_at,'endAt',cal.end_at,'items',cal.items,'eligibility',cal.eligibility,'prohibitions',cal.prohibitions,'disclaimer',cal.disclaimer,'revision',cal.revision,'cancelled',cal.cancelled,'tournamentId',cal.tournament_id,'open',not cal.cancelled and cal.start_at>now() and (cal.tournament_id is null or exists(select 1 from pokeca_private.events ev where ev.id=cal.tournament_id and ev.state->>'phase'='ready' and not exists(select 1 from jsonb_array_elements(ev.state->'players') pl where (pl->>'accountId')::bigint=a.id))),'status',case when reply.status='yes' and reply.terms_revision<>cal.revision then 'reconfirm' else coalesce(reply.status,'unanswered') end,'agreedAt',reply.agreed_at),'responses',history);
   end if;
-  if cal.cancelled or cal.tournament_id is not null or cal.start_at<=now() or cal.revision is distinct from (p_data->>'revision')::int then raise exception '受付終了または内容が変更されました。最新情報を確認してください'; end if;
+  if cal.cancelled or cal.start_at<=now() or cal.revision is distinct from (p_data->>'revision')::int then raise exception '受付終了または内容が変更されました。最新情報を確認してください'; end if;
+  if cal.tournament_id is not null and (p_action='schedule_cancel' or not exists(select 1 from pokeca_private.events ev where ev.id=cal.tournament_id and ev.state->>'phase'='ready' and not exists(select 1 from jsonb_array_elements(ev.state->'players') pl where (pl->>'accountId')::bigint=a.id))) then raise exception '大会登録済みです。主催者に連絡してください'; end if;
   if p_action='schedule_cancel' then
    if not admin then raise exception '権限がありません'; end if;
    update pokeca_private.scheduled_events set cancelled=true,revision=revision+1 where id=sid;
@@ -394,6 +395,7 @@ begin
     creds:=jsonb_build_array(jsonb_build_object('name',nm,'twitterId',h,'password',pw));
    end if;
    if exists(select 1 from jsonb_array_elements(players) z where (z->>'accountId')::bigint=aid) then raise exception '登録済みの参加者です'; end if;
+   if exists(select 1 from pokeca_private.scheduled_events ce where ce.tournament_id=e.id and not exists(select 1 from pokeca_private.event_responses er where er.schedule_id=ce.id and er.account_id=aid and er.status='yes' and er.terms_revision=ce.revision)) then raise exception 'イベントで参加資格等への同意が必要です'; end if;
    -- Append only. Player ids are positional; never renumber or rewrite old rounds.
    x:=n+1;
    select coalesce(max((z->>'seed')::int),0)+1 into y from jsonb_array_elements(players) z;
