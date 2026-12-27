@@ -26,3 +26,13 @@ assert.equal(recipeURL(' '+recipe+' '),recipeURL(recipe));assert.equal(recipeURL
 const advData={matches:[{deck:'X',deckCode:recipe,opponentDeck:'Y',result:'win'},{deck:'X',deckCode:'New123-New456-New789',opponentDeck:'Y',result:'lose'},{deck:'X',opponentDeck:'Z',result:'draw'},{deck:'X',deckCode:recipe,opponentDeck:'Y',result:'bye'},{deck:'Y',deckCode:recipe,opponentDeck:'Z',result:'win'}]};
 const adv=advancedStats(advData,new Set(['X']));assert.equal(adv.codes.length,3);assert.equal(adv.codes.find(x=>x.code===recipe).w,1);assert.equal(adv.codes.find(x=>x.code==='').d,1);assert.equal(adv.opponents.find(x=>x.opp==='Y').n,2);assert.equal(adv.opponents.find(x=>x.opp==='Y').w,1);assert.equal(advancedStats(advData,new Set()).codes.length,0);
 console.log('V3.5 recipe URL safety, construction and matchup aggregation: PASS');
+
+const {stats:lateStats}=require('../site/engine.js');
+for(const mode of ['swiss','casual']){
+ const state={settings:{mode},players:[{id:1,seed:1},{id:2,seed:2},{id:3,seed:3,joinRound:2}],rounds:[{number:1,matches:[{a:1,b:2,result:'a'}]}]};
+ const repair=buildRound({...state,rounds:[]});assert.equal(repair.matches.length,1);assert.equal(repair.matches.flatMap(m=>[m.a,m.b]).includes(3),false);
+ const next=buildRound(state);assert.equal(new Set(next.matches.flatMap(m=>[m.a,m.b].filter(x=>x!=null))).size,3);
+ const p=lateStats(state).get(3);assert.equal(p.points,0);assert.equal(p.played,0);assert.equal(p.bye,0);assert.equal(p.l,0);
+ state.players[2].dropped=true;assert.equal(buildRound(state).matches.flatMap(m=>[m.a,m.b]).includes(3),false);
+}
+console.log('V3.7 late entry excludes current-round repair; next pairing and zero missed-round stats: PASS');
