@@ -1,9 +1,10 @@
 """UI integration with mocked RPC; not a substitute for SQL/real endpoint tests."""
 import copy, json, time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from playwright.sync_api import sync_playwright
 root=Path(__file__).resolve().parents[1]
-state=None; rev=0; archived=False; creds=[]; users=[]; library={}
+state=None; rev=0; archived=False; creds=[]; users=[]; library={}; schedules={}; responses={}
 def backend(url,req):
  global state, rev, archived, creds, users
  out={}; status=200
@@ -15,6 +16,24 @@ def backend(url,req):
   a=req['p_action'];d=req['p_data'];token=req['p_token'];admin=token=='admin';me=next((p['id'] for p in (state or {}).get('players',[]) if p['twitterId']==token),None)
   if a=='list':out={'events':[{'id':1,'title':state['settings']['title'],'phase':state['phase'],'archived':archived}] if state and (admin or me) else []}
   elif a=='users':out={'users':users}
+  elif a=='schedule_save':
+   assert admin
+   sid=d.get('scheduleId') or len(schedules)+1
+   schedules[sid]=dict(d,id=sid,revision=schedules.get(sid,{}).get('revision',0)+1,cancelled=False,tournamentId=None)
+   schedules[sid].update(startAt=d['startAt']+'+09:00',endAt=d['endAt']+'+09:00');out={'id':sid}
+  elif a=='schedule_list':
+   out={'events':[dict(e,status=responses.get((e['id'],token),{}).get('status','unanswered')) for e in schedules.values() if e['startAt'][:7]==d['month']]}
+  elif a=='schedule_get':
+   sid=d['scheduleId'];e=dict(schedules[sid],open=True,status=responses.get((sid,token),{}).get('status','unanswered'))
+   out={'event':e,'responses':[dict(r,name=k[1],twitterId=k[1],registered=False) for k,r in responses.items() if k[0]==sid] if admin else []}
+  elif a=='schedule_rsvp':
+   assert not admin and (d['status']=='no' or d.get('consent') is True)
+   responses[(d['scheduleId'],token)]=dict(status=d['status'],agreedAt='2026-12-27T00:00:00Z');out={'ok':True}
+  elif a=='remove_player':
+   assert admin and state['phase']=='ready' and d['revision']==rev
+   state['players'].pop(d['player']-1)
+   for i,pl in enumerate(state['players']):pl['id']=i+1
+   state['settings']['count']=len(state['players']);rev+=1;out={'ok':True}
   elif a=='user_reset':
    u=next(x for x in users if x['id']==d['accountId']);out={'credentials':[dict(u,password='new123456789abc')] }
   elif a=='user_update':
@@ -82,7 +101,7 @@ with sync_playwright() as pw:
  def page(role,h):
   ctx=browser.new_context(viewport={'width':390,'height':844});p=ctx.new_page();p.on('pageerror',lambda e:errors.append(str(e)));p.on('dialog',lambda d:d.accept(d.message.split('：')[-1] if d.type=='prompt' and '大会名を入力' in d.message else '@'+d.message.split('@')[-1].split(' ')[0] if d.type=='prompt' and '削除する場合' in d.message else ''));p.expose_function('mockRPC',backend)
   p.route('https://tournament.example/',lambda route:route.fulfill(status=200,content_type='text/html',body='<!doctype html><html><body></body></html>'));p.goto('https://tournament.example/')
-  html=(root/'site'/'index.html').read_text();html=html.replace('<link rel="stylesheet" href="style.css">','<style>'+(root/'site'/'style.css').read_text()+'</style>');html=__import__('re').sub(r'<script defer src="[^"]+"></script>','',html);scripts="<script>window.fetch=async (url,options)=>({ok:true,json:async()=>await window.mockRPC(url,JSON.parse(options.body))});</script>"+''.join('<script>'+ (root/'site'/x).read_text()+'</script>' for x in ['engine.js','qr.js','extras.js','app.js']);p.set_content(html.replace('</body>',scripts+'</body>'));p.locator('[name=role]').select_option(role);p.locator('[name=handle]').fill(h);p.locator('[name=password]').fill('testpass12345678');p.get_by_role('button',name='ログイン',exact=True).click()
+  html=(root/'site'/'index.html').read_text();html=html.replace('<link rel="stylesheet" href="style.css">','<style>'+(root/'site'/'style.css').read_text()+'</style>');html=__import__('re').sub(r'<script defer src="[^"]+"></script>','',html);scripts="<script>window.fetch=async (url,options)=>({ok:true,json:async()=>await window.mockRPC(url,JSON.parse(options.body))});</script>"+''.join('<script>'+ (root/'site'/x).read_text()+'</script>' for x in ['engine.js','qr.js','extras.js','calendar.js','app.js']);p.set_content(html.replace('</body>',scripts+'</body>'));p.locator('[name=role]').select_option(role);p.locator('[name=handle]').fill(h);p.locator('[name=password]').fill('testpass12345678');p.get_by_role('button',name='ログイン',exact=True).click()
   if role=='player' and h=='player1':
    p.locator('#passwordSetup').wait_for();assert p.evaluate("sessionStorage.getItem('pokeca-v31-neon-session')")==None
    p.locator('[name=newPassword]').fill('MyPassword12345');p.locator('[name=confirmPassword]').fill('Mismatch12345');p.get_by_role('button',name='パスワードを登録してログイン').click();p.get_by_text('確認用パスワードが一致しません').wait_for()
@@ -138,6 +157,23 @@ with sync_playwright() as pw:
  lc=page('player','late_c');lc.get_by_text('第2回戦から参加します。現在の回戦は対戦なしです。').wait_for();lc.locator('[name=deck]').fill('Late Deck');lc.get_by_role('button',name='デッキ名を保存').click();lc.get_by_text('次回戦のデッキを保存済み').wait_for()
  host.get_by_role('button',name='最新情報を取得').click();host.get_by_role('button',name='結果登録',exact=True).click();host.locator('[name=result]').select_option('a');host.locator('[name=sideA]').select_option('6');host.locator('[name=sideB]').select_option('3');host.get_by_role('button',name='確定登録').click();host.get_by_role('button',name='次回戦の対戦表を生成').click();host.get_by_text('現在 2/2回戦').wait_for();assert any(3 in (m['a'],m['b']) for m in state['rounds'][1]['matches']);assert all(3 not in (m['a'],m['b']) for m in state['rounds'][0]['matches']);assert host.get_by_role('button',name='参加者を追加',exact=True).count()==0
  assert not errors,errors
+ # Pre-start individual cancellation, then calendar registration and participant response.
+ host.get_by_role('button',name='強制終了（中止）').click();host.get_by_role('heading',name='新しい大会を作成').wait_for()
+ host.locator('[name=count]').fill('3');host.locator('[name=title]').fill('取消テスト')
+ for i,h in enumerate(['late_a','late_b','late_c']):host.locator(f'[name=name{i}]').fill('Cancel '+str(i));host.locator(f'[name=id{i}]').fill(h)
+ host.get_by_role('button',name='参加者確定・設定コード発行').click();host.get_by_role('heading',name='取消テスト').wait_for();host.locator('.user32').filter(has_text='Cancel 1').get_by_role('button',name='参加取消').click();host.get_by_text('Cancel 1',exact=False).wait_for(state='detached');assert len(state['players'])==2
+ host.get_by_role('button',name='イベントカレンダー',exact=True).click();host.get_by_role('button',name='イベントを登録').click();day=(datetime.now(timezone(timedelta(hours=9)))+timedelta(days=2)).strftime('%Y-%m-%d')
+ for key,val in [('title','次回交流会'),('location','神田'),('startAt',day+'T13:00'),('endAt',day+'T16:00'),('items','デッキ\nダメカン'),('eligibility','登録ユーザー'),('prohibitions','不正行為禁止'),('disclaimer','会場のルールを守る')]:host.locator('#calForm [name='+key+']').fill(val)
+ host.get_by_role('button',name='イベントを保存').click();host.get_by_role('heading',name='次回交流会').wait_for();assert host.get_by_text('ダメカン',exact=True).is_visible()
+ lc.get_by_role('button',name='イベントカレンダー',exact=True).click()
+ if host.locator('body').inner_text() and day[:7]!=datetime.now(timezone(timedelta(hours=9))).strftime('%Y-%m'):lc.get_by_role('button',name='翌月').click()
+ lc.get_by_role('button',name='詳細・出欠').click();lc.get_by_role('heading',name='次回交流会').wait_for();assert lc.get_by_text('デッキ',exact=True).is_visible()
+ lc.get_by_role('button',name='参加希望を登録').click();assert not responses
+ lc.locator('#calRsvp [name=consent]').check();lc.get_by_role('button',name='参加希望を登録').click();lc.get_by_text('回答：参加希望',exact=True).wait_for();assert responses[(1,'late_c')]['status']=='yes'
+ lc.get_by_role('button',name='不参加を登録').click();lc.get_by_text('回答：不参加',exact=True).wait_for()
+ host.get_by_role('button',name='カレンダーへ戻る').click();host.get_by_role('button',name='詳細・出欠').click();host.get_by_text('不参加 1名',exact=False).wait_for()
+ assert not errors,errors
+ print('V3.8 mocked UI: cancel registration, calendar, event details and consent/RSVP: PASS')
  print('V3.7 mocked UI: late entrant dialog, registration, preserved pairing and next round: PASS')
  print('V3.6 mocked UI: setup code, password confirmation, no password in sessionStorage: PASS')
  print('V3.4 mocked UI: multi-deck modal, separate participant login link, casual round deck change and snapshots: PASS')
