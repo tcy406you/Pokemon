@@ -50,6 +50,14 @@ def backend(url,req):
       if not (m['a']==me or (s['phase']=='finished' and m['b']==me)):m.pop('deckA',None)
       if not (m['b']==me or (s['phase']=='finished' and m['a']==me)):m.pop('deckB',None)
    out={'state':s,'revision':rev,'id':1,'me':me,'archived':archived,'serverNow':int(time.time()*1000)}
+  elif a=='add_player':
+   assert admin and d['revision']==rev and len(state['rounds'])<state['settings']['rounds']
+   item=dict(name=d['name'],twitterId=d['twitterId'],id=len(state['players'])+1,seed=len(state['players']),deck='',logged=False,dropped=False,joinRound=len(state['rounds'])+1)
+   state['players'].append(item);state['settings']['count']+=1;rev+=1
+   existing=next((u for u in users if u['twitterId']==d['twitterId']),None)
+   if existing:out={'credentials':[]}
+   else:
+    users.append(dict(name=d['name'],twitterId=d['twitterId'],id=max([u['id'] for u in users]+[0])+1,count=1,lastAt='2026-12-26'));out={'credentials':[dict(name=d['name'],twitterId=d['twitterId'],password='late123456789abc')]}
   elif a=='deck':state['players'][(d.get('player') if admin else me)-1]['deck']=d['deck'];rev+=1
   elif a=='next':
    state['phase']='running';ms=[]
@@ -121,6 +129,15 @@ with sync_playwright() as pw:
  host.get_by_role('button',name='最新情報を取得').click();host.get_by_role('button',name='大会開始・第1回戦を抽選').click();host.get_by_text('現在 1/2回戦').wait_for();a.get_by_role('button',name='最新情報を取得').click();a.get_by_text('現在 1/2回戦').wait_for();assert a.locator('#deckForm').count()==0;assert 'OtherDeck' not in a.locator('body').inner_text()
  host.get_by_role('button',name='結果登録',exact=True).click();host.locator('[name=result]').select_option('a');host.locator('[name=sideA]').select_option('6');host.locator('[name=sideB]').select_option('3');host.get_by_role('button',name='確定登録').click();host.get_by_text('次回戦に向けてデッキ変更が可能です。').wait_for();a.get_by_role('button',name='最新情報を取得').click();a.locator('#deckForm').wait_for();a.locator('[name=deck]').fill('NewDeck');a.get_by_role('button',name='デッキ名を保存').click();a.get_by_text('次回戦のデッキを保存済み').wait_for();host.get_by_role('button',name='最新情報を取得').click();host.get_by_role('button',name='次回戦の対戦表を生成').click();host.get_by_text('現在 2/2回戦').wait_for();assert 'OldDeck' in str(state['rounds'][0]);assert 'NewDeck' not in str(state['rounds'][0]);assert 'NewDeck' in str(state['rounds'][1])
  assert not errors,errors
+ # New event: add an existing or new entrant after the first pairing.
+ host.get_by_role('button',name='大会管理',exact=True).click();host.locator('#eventPick').select_option('');host.locator('[name=count]').fill('2');host.locator('[name=rounds]').fill('2');host.locator('[name=mode]').select_option('swiss');host.locator('[name=title]').fill('途中参加テスト');host.locator('[name=name0]').fill('Late A');host.locator('[name=id0]').fill('late_a');host.locator('[name=name1]').fill('Late B');host.locator('[name=id1]').fill('late_b');host.get_by_role('button',name='参加者確定・設定コード発行').click();host.get_by_text('途中参加テスト',exact=True).wait_for()
+ la=page('player','late_a');lb=page('player','late_b')
+ for p in [la,lb]:p.locator('[name=deck]').fill('TestDeck');p.get_by_role('button',name='デッキ名を保存').click();p.get_by_text('準備完了：大会開始をお待ちください').wait_for()
+ host.get_by_role('button',name='最新情報を取得').click();host.get_by_role('button',name='大会開始・第1回戦を抽選').click();host.get_by_text('現在 1/2回戦').wait_for();old_round=copy.deepcopy(state['rounds'][0])
+ host.get_by_role('button',name='参加者を追加',exact=True).click();host.locator('#lateJoinDialog[open]').wait_for();host.locator('#lateJoinForm [name=name]').fill('Late C');host.locator('#lateJoinForm [name=twitterId]').fill('@late_c');host.get_by_role('button',name='追加を確定').click();host.get_by_text('第2回戦から参加',exact=False).first.wait_for();assert state['rounds'][0]==old_round and state['players'][-1]['joinRound']==2
+ lc=page('player','late_c');lc.get_by_text('第2回戦から参加します。現在の回戦は対戦なしです。').wait_for();lc.locator('[name=deck]').fill('Late Deck');lc.get_by_role('button',name='デッキ名を保存').click();lc.get_by_text('次回戦のデッキを保存済み').wait_for()
+ host.get_by_role('button',name='最新情報を取得').click();host.get_by_role('button',name='結果登録',exact=True).click();host.locator('[name=result]').select_option('a');host.locator('[name=sideA]').select_option('6');host.locator('[name=sideB]').select_option('3');host.get_by_role('button',name='確定登録').click();host.get_by_role('button',name='次回戦の対戦表を生成').click();host.get_by_text('現在 2/2回戦').wait_for();assert any(3 in (m['a'],m['b']) for m in state['rounds'][1]['matches']);assert all(3 not in (m['a'],m['b']) for m in state['rounds'][0]['matches']);assert host.get_by_role('button',name='参加者を追加',exact=True).count()==0
+ print('V3.7 mocked UI: late entrant dialog, registration, preserved pairing and next round: PASS')
  print('V3.6 mocked UI: setup code, password confirmation, no password in sessionStorage: PASS')
  print('V3.4 mocked UI: multi-deck modal, separate participant login link, casual round deck change and snapshots: PASS')
  print('V3.3 mocked UI: modal picker, tab isolation, user deletion/history retention, tournament deletion, forced cancellation, event deck analysis, participant cumulative, 320px: PASS')
