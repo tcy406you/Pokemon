@@ -53,6 +53,11 @@ BEGIN
   denied:=false; BEGIN PERFORM public.pokeca_api(p1,'get',jsonb_build_object('id',ev)); EXCEPTION WHEN SQLSTATE 'P0001' THEN denied:=true; END; ASSERT denied;
   g:=public.pokeca_api(at,'get',jsonb_build_object('id',ev));
   denied:=false; BEGIN PERFORM public.pokeca_api(at,'reissue',jsonb_build_object('id',ev,'revision',(g->>'revision')::int-1,'player',1)); EXCEPTION WHEN SQLSTATE 'P0001' THEN denied:=true; END; ASSERT denied;
+  -- Registered player can withdraw before scheduled start, then re-consent and be added.
+  PERFORM public.pokeca_api(p3,'schedule_rsvp',jsonb_build_object('scheduleId',sid,'revision',rev,'status','no'));
+  g:=public.pokeca_api(at,'get',jsonb_build_object('id',ev)); ASSERT g#>>'{state,settings,count}'='1';
+  PERFORM public.pokeca_api(p3,'schedule_rsvp',jsonb_build_object('scheduleId',sid,'revision',rev,'status','yes','consent',true));
+  g:=public.pokeca_api(at,'get',jsonb_build_object('id',ev)); PERFORM public.pokeca_api(at,'add_player',jsonb_build_object('id',ev,'revision',g->'revision','name','C','twitterId',h||'3'));
   PERFORM public.pokeca_api(p4,'schedule_rsvp',jsonb_build_object('scheduleId',sid,'revision',rev,'status','yes','consent',true));
   g:=public.pokeca_api(at,'get',jsonb_build_object('id',ev));PERFORM public.pokeca_api(at,'add_player',jsonb_build_object('id',ev,'revision',g->'revision','name','D','twitterId',h||'4'));
   PERFORM public.pokeca_api(p2,'deck',jsonb_build_object('id',ev,'deck','B deck'));
@@ -60,6 +65,7 @@ BEGIN
   PERFORM public.pokeca_api(p4,'deck',jsonb_build_object('id',ev,'deck','D deck'));
   g:=public.pokeca_api(at,'get',jsonb_build_object('id',ev));PERFORM public.pokeca_api(at,'next',jsonb_build_object('id',ev,'revision',g->'revision','force',true,'matches','[{"a":1,"b":2},{"a":3,"b":null}]'::jsonb));
   g:=public.pokeca_api(at,'get',jsonb_build_object('id',ev));denied:=false; BEGIN PERFORM public.pokeca_api(at,'remove_player',jsonb_build_object('id',ev,'revision',g->'revision','player',1)); EXCEPTION WHEN SQLSTATE 'P0001' THEN denied:=true; END; ASSERT denied;
+  denied:=false; BEGIN PERFORM public.pokeca_api(p2,'schedule_rsvp',jsonb_build_object('scheduleId',sid,'revision',rev,'status','no')); EXCEPTION WHEN SQLSTATE 'P0001' THEN denied:=true; END; ASSERT denied;
   ASSERT NOT has_table_privilege('pokeca_runtime','pokeca_private.scheduled_events','SELECT');
   ASSERT NOT has_table_privilege('pokeca_runtime','pokeca_private.event_responses','SELECT');
   c:=public.pokeca_api(at,'schedule_save',payload||jsonb_build_object('title','Cancel me'));PERFORM public.pokeca_api(at,'schedule_cancel',jsonb_build_object('scheduleId',c->'id','revision',1));
