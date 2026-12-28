@@ -1,7 +1,7 @@
-name: Verify v1.0.0
+name: Verify tournament manager
 on:
   push:
-    branches: [feature/v3-10-tournament-controls]
+    branches: ['feature/**']
   workflow_dispatch:
 permissions:
   contents: read
