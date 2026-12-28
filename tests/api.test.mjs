@@ -29,3 +29,5 @@ test('one-time password setup forwards only expected fields and rejects invalid 
  for(const code of ['','not-a-code','G'.repeat(32),'a'.repeat(33)]){const r=await handleRequest(req('pokeca_set_password',{...b,p_code:code}),env,fail);assert.equal(r.status,400);}
  const rate=await handleRequest(req('pokeca_set_password',b),env,()=>({error:'試行回数上限'}));assert.equal(rate.status,429);
 });
+
+test('V3.10 settings and partial finish reach DB with authenticated payload',async()=>{for(const [a,data] of [['update_settings',{id:1,revision:2,rounds:3,minutes:20}],['finish',{id:1,revision:3,partial:true}]]){const b={p_token:token,p_action:a,p_data:data};const r=await handleRequest(req('pokeca_api',b),env,async(n,v)=>{assert.equal(n,'pokeca_api');assert.deepEqual(v,b);return {ok:true}});assert.equal(r.status,200);}});

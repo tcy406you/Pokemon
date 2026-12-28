@@ -3,7 +3,7 @@ DO $$
 DECLARE f public.v39_fixture%rowtype; g jsonb; c jsonb; payload jsonb; sid bigint; rev int; denied boolean; day_text text; val jsonb;
 BEGIN
  SELECT * INTO f FROM public.v39_fixture;
- ASSERT (SELECT to_jsonb(c)-'fee_yen'=f.original_schedule AND c.fee_yen IS NULL FROM pokeca_private.scheduled_events c WHERE c.id=f.schedule_id);
+ ASSERT (SELECT to_jsonb(sc)-'fee_yen'=f.original_schedule AND sc.fee_yen IS NULL FROM pokeca_private.scheduled_events sc WHERE sc.id=f.schedule_id);
  ASSERT (SELECT to_jsonb(r)=f.original_response FROM pokeca_private.event_responses r WHERE r.schedule_id=f.schedule_id);
  ASSERT (SELECT to_jsonb(e)=f.original_event FROM pokeca_private.events e WHERE e.id=f.tournament_id);
  g:=public.pokeca_api(f.player_token,'schedule_get',jsonb_build_object('scheduleId',f.schedule_id)); ASSERT g#>>'{event,status}'='yes' AND g#>>'{event,items}'='Legacy items' AND g#>'{event,feeYen}'='null'::jsonb;

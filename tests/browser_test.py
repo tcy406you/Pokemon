@@ -78,6 +78,8 @@ def backend(url,req):
    else:
     users.append(dict(name=d['name'],twitterId=d['twitterId'],id=max([u['id'] for u in users]+[0])+1,count=1,lastAt='2026-12-26'));out={'credentials':[dict(name=d['name'],twitterId=d['twitterId'],password='late123456789abc')]}
   elif a=='deck':state['players'][(d.get('player') if admin else me)-1]['deck']=d['deck'];rev+=1
+  elif a=='update_settings':
+   assert admin and d['revision']==rev and state['phase']=='ready';state['settings'].update(rounds=d['rounds'],minutes=d['minutes']);rev+=1
   elif a=='next':
    state['phase']='running';ms=[]
    for p in d['matches']:
@@ -90,7 +92,7 @@ def backend(url,req):
   elif a in ('report','correct'):
    m=state['rounds'][d['round']-1]['matches'][d['table']-1];m.update({k:d[k] for k in ('result','sideA','sideB','first')});rev+=1
   elif a=='timer':state['timer']={'running':True,'remaining':60000,'deadline':int(time.time()*1000)+60000};rev+=1
-  elif a=='finish':state['phase']='finished';state['timer']=None;rev+=1
+  elif a=='finish':state['phase']='finished';state['timer']=None;state['endedEarly']=bool(d.get('partial'));rev+=1
   elif a=='archive':archived=True;rev+=1
   elif a=='logout':pass
   else:raise RuntimeError(a)
@@ -111,6 +113,8 @@ with sync_playwright() as pw:
  host=page('admin','admin');host.locator('[name=count]').fill('4');host.locator('[name=rounds]').fill('1');host.locator('[name=minutes]').fill('1');host.locator('[name=title]').fill('テスト大会');host.locator('[name=name0]').wait_for()
  for i in range(4):host.locator(f'[name=name{i}]').fill('選手'+str(i+1));host.locator(f'[name=id{i}]').fill('player'+str(i+1))
  host.get_by_role('button',name='参加者確定・設定コード発行').click();host.get_by_text('発行設定コード一覧（主催者のみ）').wait_for();assert host.locator('code').count()==4
+ host.locator('#tournamentSettingsForm [name=rounds]').fill('2');host.locator('#tournamentSettingsForm [name=minutes]').fill('2');host.get_by_role('button',name='大会設定を保存').click();host.get_by_text('更新しました。').wait_for();assert state['settings']['rounds']==2 and state['settings']['minutes']==2;assert len(state['players'])==4
+ host.locator('#tournamentSettingsForm [name=rounds]').fill('1');host.locator('#tournamentSettingsForm [name=minutes]').fill('1');host.get_by_role('button',name='大会設定を保存').click();host.get_by_text('更新しました。').wait_for()
  assert host.get_by_role('button',name='大会開始・第1回戦を抽選').is_disabled()
  pages=[page('player','player'+str(i+1)) for i in range(4)]
  pages[0].get_by_role('button',name='マイデッキ',exact=True).click();pages[0].locator('#libraryForm').wait_for();pages[0].locator('#libraryForm [name=name]').fill('テスト構築');pages[0].locator('#libraryForm [name=code]').fill('AbCd12-EfGh34-IjKl56');pages[0].get_by_role('button',name='新しいデッキを保存').click();pages[0].locator('#libraryRows').get_by_text('テスト構築').wait_for();assert pages[0].locator('#libraryRows a').get_attribute('href')=='https://www.pokemon-card.com/deck/deck.html?deckID=AbCd12-EfGh34-IjKl56';pages[0].get_by_role('button',name='大会管理',exact=True).click();pages[0].get_by_role('button',name='過去のデッキから選択').click();pages[0].locator('#historyDialog[open]').wait_for();pages[0].locator('#historySearch').fill('テスト構築');pages[0].locator('#historyChoices button').click();assert pages[0].locator('[name=deckCode]').input_value()=='AbCd12-EfGh34-IjKl56';pages[0].get_by_role('button',name='過去のデッキから選択').click();pages[0].locator('#historyDialog[open]').wait_for();pages[0].locator('#historySearch').fill('秘密デッキ');pages[0].locator('#historyChoices').get_by_role('button',name='秘密デッキ1').click();assert pages[0].locator('[name=deck]').input_value()=='秘密デッキ1';assert pages[0].locator('#historyDialog[open]').count()==0
@@ -158,7 +162,7 @@ with sync_playwright() as pw:
  host.get_by_role('button',name='最新情報を取得').click();host.get_by_role('button',name='結果登録',exact=True).click();host.locator('[name=result]').select_option('a');host.locator('[name=sideA]').select_option('6');host.locator('[name=sideB]').select_option('3');host.get_by_role('button',name='確定登録').click();host.get_by_role('button',name='次回戦の対戦表を生成').click();host.get_by_text('現在 2/2回戦').wait_for();assert any(3 in (m['a'],m['b']) for m in state['rounds'][1]['matches']);assert all(3 not in (m['a'],m['b']) for m in state['rounds'][0]['matches']);assert host.get_by_role('button',name='参加者を追加',exact=True).count()==0
  assert not errors,errors
  # Pre-start individual cancellation, then calendar registration and participant response.
- host.get_by_role('button',name='強制終了（中止）').click();host.get_by_role('heading',name='新しい大会を作成').wait_for()
+ host.get_by_role('button',name='途中終了・結果公開',exact=True).click();host.get_by_text('途中終了：確定済みの対戦結果のみ集計しています。').wait_for();assert state['phase']=='finished' and state['timer'] is None and state['endedEarly'];assert state['rounds'][0]['matches'][0]['result']=='a';assert any(m['result'] is None for m in state['rounds'][1]['matches']);assert host.get_by_text('未確定（集計対象外）',exact=True).count()>=1;host.get_by_role('button',name='大会を保存して初期化').click();host.get_by_role('heading',name='新しい大会を作成').wait_for()
  host.locator('[name=count]').fill('3');host.locator('[name=title]').fill('取消テスト')
  for i,h in enumerate(['late_a','late_b','late_c']):host.locator(f'[name=name{i}]').fill('Cancel '+str(i));host.locator(f'[name=id{i}]').fill(h)
  host.get_by_role('button',name='参加者確定・設定コード発行').click();host.get_by_role('heading',name='取消テスト').wait_for();host.locator('.user32').filter(has_text='Cancel 1').get_by_role('button',name='参加取消').click();host.get_by_text('Cancel 1',exact=False).wait_for(state='detached');assert len(state['players'])==2
