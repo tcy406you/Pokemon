@@ -1,4 +1,4 @@
--- Ver.3.10: pre-start settings and partial finish. No event rows are rewritten by migration.
+-- Ver.3.10: pre-start settings and partial finish. No event rows rewritten.
 begin;
 select pg_advisory_xact_lock(774301);
 create or replace function public.pokeca_api(p_token text,p_action text,p_data jsonb default '{}'::jsonb) returns jsonb
@@ -427,7 +427,11 @@ begin
    return jsonb_build_object('ok',true);
   elsif p_action='update_settings' then
    if s->>'phase'<>'ready' or nr<>0 then raise exception '大会開始前のみ設定を変更できます'; end if;
-   if jsonb_typeof(p_data->'rounds') is distinct from 'number' or jsonb_typeof(p_data->'minutes') is distinct from 'number' or (p_data->>'rounds') !~ '^[0-9]{1,2}
+   if jsonb_typeof(p_data->'rounds') is distinct from 'number' or jsonb_typeof(p_data->'minutes') is distinct from 'number' or (p_data->>'rounds') !~ '^[0-9]{1,2}$' or (p_data->>'minutes') !~ '^[0-9]{1,3}$' then raise exception '対戦回数と対戦時間を整数で入力してください'; end if;
+   j:=(p_data->>'rounds')::int; minutes:=(p_data->>'minutes')::int;
+   if j not between 1 and 30 or minutes not between 1 and 180 then raise exception '対戦回数1～30、対戦時間1～180分で入力してください'; end if;
+   s:=jsonb_set(jsonb_set(s,'{settings,rounds}',to_jsonb(j)),'{settings,minutes}',to_jsonb(minutes));
+  elsif p_action='remove_player' then
    if s->>'phase'<>'ready' or nr<>0 then raise exception '開催前のみ参加取消できます'; end if;
    x:=(p_data->>'player')::int; if x is null or x not between 1 and n then raise exception '参加者が不正です'; end if;
    aid:=(players->(x-1)->>'accountId')::bigint;
@@ -511,188 +515,6 @@ begin
  end if;
  update pokeca_private.events set state=s,revision=revision+1 where id=e.id returning revision into i;
  if admin then perform pokeca_private.log_action(a.id,p_action,e.id,case when p_action in ('add_player','remove_player') then aid when p_action in ('reissue','deck','drop') then (players->(x-1)->>'accountId')::bigint else null end,case when p_action in ('report','correct') then jsonb_build_object('round',j,'table',k,'result',res) when p_action in ('next','repair') then jsonb_build_object('round',nr+1) when p_action='update_settings' then jsonb_build_object('rounds',j,'minutes',minutes) when p_action='finish' then jsonb_build_object('endedEarly',s->'endedEarly','round',nr) else '{}'::jsonb end); end if;
- return jsonb_build_object('ok',true,'revision',i,'credentials',creds);
-end $$;
-
-revoke all on function public.pokeca_api(text,text,jsonb) from public,pokeca_runtime;
-grant execute on function public.pokeca_api(text,text,jsonb) to pokeca_runtime;
-commit;
- or (p_data->>'minutes') !~ '^[0-9]{1,3}
-   if s->>'phase'<>'ready' or nr<>0 then raise exception '開催前のみ参加取消できます'; end if;
-   x:=(p_data->>'player')::int; if x is null or x not between 1 and n then raise exception '参加者が不正です'; end if;
-   aid:=(players->(x-1)->>'accountId')::bigint;
-   select coalesce(jsonb_agg(z||jsonb_build_object('id',new_id) order by new_id),'[]') into visible from (select z,row_number() over(order by ord) new_id from jsonb_array_elements(players) with ordinality p(z,ord) where ord<>x) zz;
-   s:=jsonb_set(jsonb_set(s,'{players}',visible),'{settings,count}',to_jsonb(n-1))||jsonb_build_object('rosterChanged',true);
-   update pokeca_private.event_responses er set status='no',responded_at=now() from pokeca_private.scheduled_events ce where ce.tournament_id=e.id and er.schedule_id=ce.id and er.account_id=aid;
-  elsif p_action='add_player' then
-   if s->>'phase' not in ('ready','running') or nr >= (s#>>'{settings,rounds}')::int then raise exception '追加参加できる回戦がありません'; end if;
-   if n>=32 then raise exception '参加者は最大32名です（棄権者を含む）'; end if;
-   nm:=trim(p_data->>'name'); h:=lower(regexp_replace(trim(p_data->>'twitterId'),'^@',''));
-   if nm is null or length(nm) not between 1 and 60 or h is null or h !~ '^[a-z0-9_]{1,15}$' then raise exception '名前・Twitter IDを確認してください'; end if;
-   if exists(select 1 from jsonb_array_elements(players) z where z->>'twitterId'=h or z->>'name'=nm) then raise exception '名前またはTwitter IDが重複しています'; end if;
-   aid:=null; pw:=null;
-   select id into aid from pokeca_private.accounts where role='player' and handle=h;
-   if aid is null then
-    pw:=encode(extensions.gen_random_bytes(16),'hex');
-    insert into pokeca_private.accounts(role,handle,password_hash,display_name,password_setup_required,setup_expires_at) values('player',h,extensions.crypt(pw,extensions.gen_salt('bf',10)),nm,true,now()+interval '7 days') returning id into aid;
-    creds:=jsonb_build_array(jsonb_build_object('name',nm,'twitterId',h,'password',pw));
-   end if;
-   if exists(select 1 from jsonb_array_elements(players) z where (z->>'accountId')::bigint=aid) then raise exception '登録済みの参加者です'; end if;
-   if exists(select 1 from pokeca_private.scheduled_events ce where ce.tournament_id=e.id and not exists(select 1 from pokeca_private.event_responses er where er.schedule_id=ce.id and er.account_id=aid and er.status='yes' and er.terms_revision=ce.revision)) then raise exception 'イベントで参加資格等への同意が必要です'; end if;
-   -- Append only. Player ids are positional; never renumber or rewrite old rounds.
-   x:=n+1;
-   select coalesce(max((z->>'seed')::int),0)+1 into y from jsonb_array_elements(players) z;
-   s:=jsonb_set(jsonb_set(s,'{players}',players||jsonb_build_array(jsonb_build_object('id',x,'accountId',aid,'name',nm,'twitterId',h,'seed',y,'deck','','logged',false,'dropped',false,'joinRound',nr+1))),'{settings,count}',to_jsonb(x));
-  elsif p_action='drop' then
-   if s->>'phase' not in ('ready','running') then raise exception '変更できません'; end if;
-   x:=(p_data->>'player')::int; if x is null or x not between 1 and n then raise exception '参加者が不正です'; end if;
-   s:=jsonb_set(s,array['players',(x-1)::text,'dropped'],to_jsonb(coalesce((p_data->>'dropped')::boolean,true)));
-  elsif p_action in ('next','repair') then
-   if p_action='repair' then
-    if s->>'phase'<>'running' or nr=0 or coalesce((r->>'pairLocked')::boolean,true) or (s#>>'{timer,running}')::boolean or exists(select 1 from jsonb_array_elements(ms) z where z->>'result' is not null and z->>'result'<>'bye') then raise exception '対戦開始・結果登録後は対戦表を変更できません'; end if;
-    rs:=rs-ri; nr:=nr-1;
-   else
-   if s->>'phase' not in ('ready','running') or nr >= (s#>>'{settings,rounds}')::int then raise exception '次回戦を生成できません'; end if;
-   if nr>0 and exists(select 1 from jsonb_array_elements(ms) z where z->>'result' is null) then raise exception '未登録の対戦があります'; end if;
-   if nr=0 and exists(select 1 from jsonb_array_elements(players) z where not (z->>'dropped')::boolean and (not (z->>'logged')::boolean or coalesce(z->>'deck','')='')) and not coalesce((p_data->>'force')::boolean,false) then raise exception '未準備の参加者がいます'; end if;
-   end if;
-   if exists(select 1 from jsonb_array_elements(players) z where not (z->>'dropped')::boolean and coalesce((z->>'joinRound')::int,1)<=nr+1 and coalesce(trim(z->>'deck'),'')='') then raise exception '参加者全員の使用デッキを登録してから対戦表を生成してください'; end if;
-   select array_agg((z->>'id')::int order by (z->>'id')::int) into active from jsonb_array_elements(players) z where not (z->>'dropped')::boolean and coalesce((z->>'joinRound')::int,1)<=nr+1;
-   if coalesce(cardinality(active),0)<2 then raise exception '対戦可能な参加者が2名未満です'; end if;
-   if jsonb_typeof(p_data->'matches') is distinct from 'array' then raise exception '対戦表が不正です'; end if;
-   used:='{}'; bye_count:=0; tbl:=0; ms:='[]';
-   for item in select value from jsonb_array_elements(p_data->'matches') loop
-    x:=(item->>'a')::int; y:=(item->>'b')::int;
-    if x is null or not (x=any(active)) or x=any(used) then raise exception '参加者が不正です'; end if;
-    used:=array_append(used,x);
-    if y is null then
-     bye_count:=bye_count+1; if bye_count>1 then raise exception '不戦勝が重複しています'; end if;
-     m:=jsonb_build_object('a',x,'b',null,'table',null,'result','bye','sideA',null,'sideB',null,'repeat',false);
-    else
-     if not (y=any(active)) or y=any(used) then raise exception '参加者が重複しています'; end if;
-     used:=array_append(used,y); tbl:=tbl+1;
-     m:=jsonb_build_object('a',x,'b',y,'table',tbl,'result',null,'sideA',null,'sideB',null,'repeat',exists(select 1 from jsonb_array_elements(rs) rr cross join lateral jsonb_array_elements(rr->'matches') mm where ((mm->>'a')::int=x and (mm->>'b')::int=y) or ((mm->>'a')::int=y and (mm->>'b')::int=x)));
-    end if;
-    m:=m||jsonb_build_object('codeA',coalesce(players->(x-1)->>'deckCode',''),'codeB',case when y is null then null else coalesce(players->(y-1)->>'deckCode','') end);
-    if s#>>'{settings,mode}'='casual' then m:=m||jsonb_build_object('deckA',coalesce(players->(x-1)->>'deck',''),'deckB',case when y is null then null else coalesce(players->(y-1)->>'deck','') end); end if;
-    ms:=ms||jsonb_build_array(m);
-   end loop;
-   if cardinality(used)<>cardinality(active) or bye_count<>cardinality(active)%2 then raise exception '対戦表に過不足があります'; end if;
-   s:=s||jsonb_build_object('phase','running','rounds',rs||jsonb_build_array(jsonb_build_object('number',nr+1,'matches',ms,'pairVersion',case when p_action='repair' then coalesce((r->>'pairVersion')::int,0)+1 else 0 end,'pairLocked',false)),'timer',jsonb_build_object('running',false,'deadline',null,'remaining',(s#>>'{settings,minutes}')::bigint*60000));
-  elsif p_action='timer' then
-   if s->>'phase'<>'running' then raise exception '開催中のみ操作できます'; end if;
-   remaining:=(s#>>'{timer,remaining}')::bigint;
-   if (s#>>'{timer,running}')::boolean then remaining:=greatest(0,(s#>>'{timer,deadline}')::bigint-nowms); end if;
-   if p_data->>'mode'='start' and nr=1 and exists(select 1 from jsonb_array_elements(players) z where not (z->>'dropped')::boolean and coalesce((z->>'joinRound')::int,1)<=nr and coalesce(trim(z->>'deck'),'')='') then raise exception '未登録の使用デッキがあります'; end if;
-   if p_data->>'mode'='start' then s:=jsonb_set(s,'{timer}',jsonb_build_object('running',true,'deadline',nowms+remaining,'remaining',remaining)); s:=jsonb_set(s,array['rounds',ri::text,'pairLocked'],'true',true);
-   elsif p_data->>'mode'='pause' then s:=jsonb_set(s,'{timer}',jsonb_build_object('running',false,'deadline',null,'remaining',remaining));
-   elsif p_data->>'mode'='reset' then s:=jsonb_set(s,'{timer}',jsonb_build_object('running',false,'deadline',null,'remaining',(s#>>'{settings,minutes}')::bigint*60000));
-   else raise exception 'タイマー操作が不正です'; end if;
-  elsif p_action='finish' then
-   if s->>'phase'<>'running' or exists(select 1 from jsonb_array_elements(ms) z where z->>'result' is null) or (nr<>(s#>>'{settings,rounds}')::int and not (coalesce((p_data->>'early')::boolean,false) and (select count(*) from jsonb_array_elements(players) z where not (z->>'dropped')::boolean)<2)) then raise exception '全回戦の結果確定後に終了してください'; end if;
-   s:=s||jsonb_build_object('phase','finished','timer',null);
-  elsif p_action='archive' then
-   if s->>'phase'<>'finished' then raise exception '終了済み大会のみ保存できます'; end if;
-   perform pokeca_private.log_action(a.id,p_action,e.id,null);
-   update pokeca_private.events set archived=true,revision=revision+1 where id=e.id;
-   return jsonb_build_object('ok',true);
-  else raise exception '不明な操作'; end if;
- end if;
- update pokeca_private.events set state=s,revision=revision+1 where id=e.id returning revision into i;
- if admin then perform pokeca_private.log_action(a.id,p_action,e.id,case when p_action in ('add_player','remove_player') then aid when p_action in ('reissue','deck','drop') then (players->(x-1)->>'accountId')::bigint else null end,case when p_action in ('report','correct') then jsonb_build_object('round',j,'table',k,'result',res) when p_action in ('next','repair') then jsonb_build_object('round',nr+1) else '{}'::jsonb end); end if;
- return jsonb_build_object('ok',true,'revision',i,'credentials',creds);
-end $$;
-
-revoke all on function public.pokeca_api(text,text,jsonb) from public,pokeca_runtime;
-grant execute on function public.pokeca_api(text,text,jsonb) to pokeca_runtime;
-commit;
- then raise exception '対戦回数と対戦時間を整数で入力してください'; end if;
-   j:=(p_data->>'rounds')::int; minutes:=(p_data->>'minutes')::int;
-   if j not between 1 and 30 or minutes not between 1 and 180 then raise exception '対戦回数1～30、対戦時間1～180分で入力してください'; end if;
-   s:=jsonb_set(jsonb_set(s,'{settings,rounds}',to_jsonb(j)),'{settings,minutes}',to_jsonb(minutes));
-  elsif p_action='remove_player' then
-   if s->>'phase'<>'ready' or nr<>0 then raise exception '開催前のみ参加取消できます'; end if;
-   x:=(p_data->>'player')::int; if x is null or x not between 1 and n then raise exception '参加者が不正です'; end if;
-   aid:=(players->(x-1)->>'accountId')::bigint;
-   select coalesce(jsonb_agg(z||jsonb_build_object('id',new_id) order by new_id),'[]') into visible from (select z,row_number() over(order by ord) new_id from jsonb_array_elements(players) with ordinality p(z,ord) where ord<>x) zz;
-   s:=jsonb_set(jsonb_set(s,'{players}',visible),'{settings,count}',to_jsonb(n-1))||jsonb_build_object('rosterChanged',true);
-   update pokeca_private.event_responses er set status='no',responded_at=now() from pokeca_private.scheduled_events ce where ce.tournament_id=e.id and er.schedule_id=ce.id and er.account_id=aid;
-  elsif p_action='add_player' then
-   if s->>'phase' not in ('ready','running') or nr >= (s#>>'{settings,rounds}')::int then raise exception '追加参加できる回戦がありません'; end if;
-   if n>=32 then raise exception '参加者は最大32名です（棄権者を含む）'; end if;
-   nm:=trim(p_data->>'name'); h:=lower(regexp_replace(trim(p_data->>'twitterId'),'^@',''));
-   if nm is null or length(nm) not between 1 and 60 or h is null or h !~ '^[a-z0-9_]{1,15}$' then raise exception '名前・Twitter IDを確認してください'; end if;
-   if exists(select 1 from jsonb_array_elements(players) z where z->>'twitterId'=h or z->>'name'=nm) then raise exception '名前またはTwitter IDが重複しています'; end if;
-   aid:=null; pw:=null;
-   select id into aid from pokeca_private.accounts where role='player' and handle=h;
-   if aid is null then
-    pw:=encode(extensions.gen_random_bytes(16),'hex');
-    insert into pokeca_private.accounts(role,handle,password_hash,display_name,password_setup_required,setup_expires_at) values('player',h,extensions.crypt(pw,extensions.gen_salt('bf',10)),nm,true,now()+interval '7 days') returning id into aid;
-    creds:=jsonb_build_array(jsonb_build_object('name',nm,'twitterId',h,'password',pw));
-   end if;
-   if exists(select 1 from jsonb_array_elements(players) z where (z->>'accountId')::bigint=aid) then raise exception '登録済みの参加者です'; end if;
-   if exists(select 1 from pokeca_private.scheduled_events ce where ce.tournament_id=e.id and not exists(select 1 from pokeca_private.event_responses er where er.schedule_id=ce.id and er.account_id=aid and er.status='yes' and er.terms_revision=ce.revision)) then raise exception 'イベントで参加資格等への同意が必要です'; end if;
-   -- Append only. Player ids are positional; never renumber or rewrite old rounds.
-   x:=n+1;
-   select coalesce(max((z->>'seed')::int),0)+1 into y from jsonb_array_elements(players) z;
-   s:=jsonb_set(jsonb_set(s,'{players}',players||jsonb_build_array(jsonb_build_object('id',x,'accountId',aid,'name',nm,'twitterId',h,'seed',y,'deck','','logged',false,'dropped',false,'joinRound',nr+1))),'{settings,count}',to_jsonb(x));
-  elsif p_action='drop' then
-   if s->>'phase' not in ('ready','running') then raise exception '変更できません'; end if;
-   x:=(p_data->>'player')::int; if x is null or x not between 1 and n then raise exception '参加者が不正です'; end if;
-   s:=jsonb_set(s,array['players',(x-1)::text,'dropped'],to_jsonb(coalesce((p_data->>'dropped')::boolean,true)));
-  elsif p_action in ('next','repair') then
-   if p_action='repair' then
-    if s->>'phase'<>'running' or nr=0 or coalesce((r->>'pairLocked')::boolean,true) or (s#>>'{timer,running}')::boolean or exists(select 1 from jsonb_array_elements(ms) z where z->>'result' is not null and z->>'result'<>'bye') then raise exception '対戦開始・結果登録後は対戦表を変更できません'; end if;
-    rs:=rs-ri; nr:=nr-1;
-   else
-   if s->>'phase' not in ('ready','running') or nr >= (s#>>'{settings,rounds}')::int then raise exception '次回戦を生成できません'; end if;
-   if nr>0 and exists(select 1 from jsonb_array_elements(ms) z where z->>'result' is null) then raise exception '未登録の対戦があります'; end if;
-   if nr=0 and exists(select 1 from jsonb_array_elements(players) z where not (z->>'dropped')::boolean and (not (z->>'logged')::boolean or coalesce(z->>'deck','')='')) and not coalesce((p_data->>'force')::boolean,false) then raise exception '未準備の参加者がいます'; end if;
-   end if;
-   if exists(select 1 from jsonb_array_elements(players) z where not (z->>'dropped')::boolean and coalesce((z->>'joinRound')::int,1)<=nr+1 and coalesce(trim(z->>'deck'),'')='') then raise exception '参加者全員の使用デッキを登録してから対戦表を生成してください'; end if;
-   select array_agg((z->>'id')::int order by (z->>'id')::int) into active from jsonb_array_elements(players) z where not (z->>'dropped')::boolean and coalesce((z->>'joinRound')::int,1)<=nr+1;
-   if coalesce(cardinality(active),0)<2 then raise exception '対戦可能な参加者が2名未満です'; end if;
-   if jsonb_typeof(p_data->'matches') is distinct from 'array' then raise exception '対戦表が不正です'; end if;
-   used:='{}'; bye_count:=0; tbl:=0; ms:='[]';
-   for item in select value from jsonb_array_elements(p_data->'matches') loop
-    x:=(item->>'a')::int; y:=(item->>'b')::int;
-    if x is null or not (x=any(active)) or x=any(used) then raise exception '参加者が不正です'; end if;
-    used:=array_append(used,x);
-    if y is null then
-     bye_count:=bye_count+1; if bye_count>1 then raise exception '不戦勝が重複しています'; end if;
-     m:=jsonb_build_object('a',x,'b',null,'table',null,'result','bye','sideA',null,'sideB',null,'repeat',false);
-    else
-     if not (y=any(active)) or y=any(used) then raise exception '参加者が重複しています'; end if;
-     used:=array_append(used,y); tbl:=tbl+1;
-     m:=jsonb_build_object('a',x,'b',y,'table',tbl,'result',null,'sideA',null,'sideB',null,'repeat',exists(select 1 from jsonb_array_elements(rs) rr cross join lateral jsonb_array_elements(rr->'matches') mm where ((mm->>'a')::int=x and (mm->>'b')::int=y) or ((mm->>'a')::int=y and (mm->>'b')::int=x)));
-    end if;
-    m:=m||jsonb_build_object('codeA',coalesce(players->(x-1)->>'deckCode',''),'codeB',case when y is null then null else coalesce(players->(y-1)->>'deckCode','') end);
-    if s#>>'{settings,mode}'='casual' then m:=m||jsonb_build_object('deckA',coalesce(players->(x-1)->>'deck',''),'deckB',case when y is null then null else coalesce(players->(y-1)->>'deck','') end); end if;
-    ms:=ms||jsonb_build_array(m);
-   end loop;
-   if cardinality(used)<>cardinality(active) or bye_count<>cardinality(active)%2 then raise exception '対戦表に過不足があります'; end if;
-   s:=s||jsonb_build_object('phase','running','rounds',rs||jsonb_build_array(jsonb_build_object('number',nr+1,'matches',ms,'pairVersion',case when p_action='repair' then coalesce((r->>'pairVersion')::int,0)+1 else 0 end,'pairLocked',false)),'timer',jsonb_build_object('running',false,'deadline',null,'remaining',(s#>>'{settings,minutes}')::bigint*60000));
-  elsif p_action='timer' then
-   if s->>'phase'<>'running' then raise exception '開催中のみ操作できます'; end if;
-   remaining:=(s#>>'{timer,remaining}')::bigint;
-   if (s#>>'{timer,running}')::boolean then remaining:=greatest(0,(s#>>'{timer,deadline}')::bigint-nowms); end if;
-   if p_data->>'mode'='start' and nr=1 and exists(select 1 from jsonb_array_elements(players) z where not (z->>'dropped')::boolean and coalesce((z->>'joinRound')::int,1)<=nr and coalesce(trim(z->>'deck'),'')='') then raise exception '未登録の使用デッキがあります'; end if;
-   if p_data->>'mode'='start' then s:=jsonb_set(s,'{timer}',jsonb_build_object('running',true,'deadline',nowms+remaining,'remaining',remaining)); s:=jsonb_set(s,array['rounds',ri::text,'pairLocked'],'true',true);
-   elsif p_data->>'mode'='pause' then s:=jsonb_set(s,'{timer}',jsonb_build_object('running',false,'deadline',null,'remaining',remaining));
-   elsif p_data->>'mode'='reset' then s:=jsonb_set(s,'{timer}',jsonb_build_object('running',false,'deadline',null,'remaining',(s#>>'{settings,minutes}')::bigint*60000));
-   else raise exception 'タイマー操作が不正です'; end if;
-  elsif p_action='finish' then
-   if s->>'phase'<>'running' or exists(select 1 from jsonb_array_elements(ms) z where z->>'result' is null) or (nr<>(s#>>'{settings,rounds}')::int and not (coalesce((p_data->>'early')::boolean,false) and (select count(*) from jsonb_array_elements(players) z where not (z->>'dropped')::boolean)<2)) then raise exception '全回戦の結果確定後に終了してください'; end if;
-   s:=s||jsonb_build_object('phase','finished','timer',null);
-  elsif p_action='archive' then
-   if s->>'phase'<>'finished' then raise exception '終了済み大会のみ保存できます'; end if;
-   perform pokeca_private.log_action(a.id,p_action,e.id,null);
-   update pokeca_private.events set archived=true,revision=revision+1 where id=e.id;
-   return jsonb_build_object('ok',true);
-  else raise exception '不明な操作'; end if;
- end if;
- update pokeca_private.events set state=s,revision=revision+1 where id=e.id returning revision into i;
- if admin then perform pokeca_private.log_action(a.id,p_action,e.id,case when p_action in ('add_player','remove_player') then aid when p_action in ('reissue','deck','drop') then (players->(x-1)->>'accountId')::bigint else null end,case when p_action in ('report','correct') then jsonb_build_object('round',j,'table',k,'result',res) when p_action in ('next','repair') then jsonb_build_object('round',nr+1) else '{}'::jsonb end); end if;
  return jsonb_build_object('ok',true,'revision',i,'credentials',creds);
 end $$;
 
