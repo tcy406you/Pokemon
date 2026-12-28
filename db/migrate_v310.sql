@@ -1,4 +1,4 @@
--- Ver.3.10: pre-start settings and partial finish. No event rows rewritten.
+-- Ver.1.0.0: pre-start settings and partial finish. No event rows rewritten.
 begin;
 select pg_advisory_xact_lock(774301);
 create or replace function public.pokeca_api(p_token text,p_action text,p_data jsonb default '{}'::jsonb) returns jsonb

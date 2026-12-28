@@ -32,5 +32,5 @@ BEGIN
  PERFORM public.pokeca_api(f.admin_token,'finish',jsonb_build_object('id',f.tournament_id,'revision',rev,'partial',true));
  g:=public.pokeca_api(f.admin_token,'get',jsonb_build_object('id',f.tournament_id)); ASSERT g#>>'{state,phase}'='finished' AND g#>'{state,timer}'='null'::jsonb AND g#>>'{state,endedEarly}'='true'; ASSERT g#>'{state,rounds}'=old;
  ASSERT g#>>'{state,rounds,0,matches,0,result}'='a' AND g#>'{state,rounds,1,matches,0,result}'='null'::jsonb;
- RAISE NOTICE 'PASS V3.10 settings, permissions, timer, stale revision, partial finish and preserved results';
+ RAISE NOTICE 'PASS V1.0.0 settings, permissions, timer, stale revision, partial finish and preserved results';
 END $$;

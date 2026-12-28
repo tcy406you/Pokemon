@@ -1,4 +1,4 @@
-name: Verify v3.10
+name: Verify v1.0.0
 on:
   push:
     branches: [feature/v3-10-tournament-controls]

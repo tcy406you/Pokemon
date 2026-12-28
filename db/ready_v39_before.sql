@@ -13,5 +13,5 @@ BEGIN
  sid:=(c->>'id')::bigint;
  PERFORM public.pokeca_api(pt,'schedule_rsvp',jsonb_build_object('scheduleId',sid,'revision',1,'status','yes','consent',true));
  c:=public.pokeca_api(at,'create',jsonb_build_object('title','Ready before v39','mode','casual','count',2,'rounds',4,'minutes',25,'players','[{"name":"V39 A","twitterId":"v39player"},{"name":"V39 B","twitterId":"v39playerb"}]'::jsonb)); ev:=(c->>'id')::bigint;
- INSERT INTO public.v39_fixture SELECT at,pt,sid,ev,(select to_jsonb(c) from pokeca_private.scheduled_events c where c.id=sid),(select to_jsonb(r) from pokeca_private.event_responses r where r.schedule_id=sid),(select to_jsonb(e) from pokeca_private.events e where e.id=ev);
+ INSERT INTO public.v39_fixture SELECT at,pt,sid,ev,(select to_jsonb(sc) from pokeca_private.scheduled_events sc where sc.id=sid),(select to_jsonb(r) from pokeca_private.event_responses r where r.schedule_id=sid),(select to_jsonb(e) from pokeca_private.events e where e.id=ev);
 END $$;
