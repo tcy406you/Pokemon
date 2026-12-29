@@ -184,6 +184,17 @@ with sync_playwright() as pw:
  host.get_by_role('button',name='カレンダーへ戻る').click();host.get_by_role('button',name='詳細・出欠').click();host.get_by_text('不参加 1名',exact=False).wait_for()
  assert not errors,errors
  host.get_by_role('button',name='カレンダーへ戻る').click();assert host.evaluate('''()=>{const b=[...document.querySelectorAll('.nav-grid button')].map(x=>x.getBoundingClientRect());return b.length===4&&b.slice(0,3).every(r=>Math.abs(r.width-b[0].width)<1&&r.height===b[0].height&&r.y===b[0].y)&&b[3].y>b[0].bottom&&Math.abs(b[3].height-b[0].height)<1}''');assert host.evaluate('''()=>{const b=[...document.querySelectorAll('.cal-day')].map(x=>x.getBoundingClientRect());return b.every(r=>Math.abs(r.width-b[0].width)<1&&r.height===b[0].height)}''')
+ # Default monthly view; selecting a day filters only matching events, refresh preserves it.
+ other_day=day[:8]+('02' if day.endswith('-01') else '01')
+ schedules[2]=dict(schedules[1],id=2,title='別日の交流会',startAt=other_day+'T13:00+09:00',endAt=other_day+'T17:00+09:00')
+ host.get_by_role('button',name='再取得',exact=True).click();host.get_by_text('別日の交流会',exact=True).wait_for();assert host.get_by_role('button',name='詳細・出欠').count()==2
+ assert host.get_by_role('button',name='月の全イベント').is_disabled()
+ host.locator('[data-action="calday:'+day+'"]').click();assert host.get_by_role('button',name='詳細・出欠').count()==1;assert host.get_by_text('次回交流会',exact=True).is_visible();assert host.get_by_text('別日の交流会',exact=True).count()==0
+ host.get_by_role('button',name='再取得',exact=True).click();host.get_by_text('更新しました。').wait_for();assert host.get_by_role('button',name='詳細・出欠').count()==1
+ host.get_by_role('button',name='月の全イベント').click();assert host.get_by_role('button',name='詳細・出欠').count()==2
+ host.locator('[data-action="calday:'+other_day+'"]').click();assert host.get_by_text('別日の交流会',exact=True).is_visible();assert host.get_by_text('次回交流会',exact=True).count()==0
+ host.get_by_role('button',name='大会URL・QR').click();host.get_by_role('button',name='イベントカレンダー',exact=True).click();host.get_by_text('別日の交流会',exact=True).wait_for();assert host.get_by_role('button',name='詳細・出欠').count()==2
+ del schedules[2]
  host.get_by_role('button',name='大会管理',exact=True).click();host.get_by_role('button',name='強制終了（中止）').click();host.get_by_role('heading',name='新しい大会を作成').wait_for();host.get_by_role('button',name='イベントカレンダー',exact=True).click();host.get_by_role('button',name='詳細・出欠').click();host.get_by_role('button',name='このイベントから大会を作成').click();host.locator('#createForm').wait_for();assert host.locator('[name=title]').input_value()=='次回交流会';assert host.locator('[name=count]').input_value()=='12';host.locator('[name=count]').fill('2');host.locator('[name=count]').press('Tab');host.locator('[name=name0]').fill('Late A');host.locator('[name=id0]').fill('late_a');host.locator('[name=name1]').fill('Late B');host.locator('[name=id1]').fill('late_b');host.get_by_role('button',name='参加者確定・設定コード発行').click();host.get_by_role('heading',name='次回交流会',exact=True).wait_for();assert schedules[1]['tournamentId']==1 and state['settings']['count']==2
  print('V3.9 mocked UI: uniform navigation/calendar, fixed checklist, optional fee and two consent checks: PASS')
  print('V3.8 mocked UI: cancel registration, calendar, event details and consent/RSVP: PASS')
